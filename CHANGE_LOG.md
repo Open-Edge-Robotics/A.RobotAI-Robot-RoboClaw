@@ -3,6 +3,13 @@
 ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신 항목이 위에 온다.
 각 항목은 커밋 히스토리와 실기 검증 리포트(`validation/talk/` 리포트)를 근거로 정리했다.
 
+## 2026-12-07 — FleetControl 원격 Task 취소
+
+- **Added**: FleetControl `CancelTaskCommand`가 실행 중인 명령을 task_id로 찾아 중단합니다. 자연어 `ExecuteTask`는 action goal을 cancel하고(`RoboClawGrpcNode.cancel_execute_task_goal`), 서비스라 취소할 수 없는 `ExecuteSkill`은 로봇에 있는 선점 정지 스킬로 동작을 멈춥니다. 실행 중 행동별 정지(`autonomous_act`→`stop_autonomous`, `patrol`→`stop_patrol`, `explore`→`stop_explore`, `monitor_detection`→`stop_monitor`), `stop_cloid_motion`, `stop` 순서이며 `query_state` 스킬 목록에 있는 것만 실행합니다. 목록을 모르면 행동별 정지와 `stop`만 시도합니다.
+- **Changed**: 한 단계라도 효과가 있으면 취소 응답이 성공이고, 취소된 명령의 최종 결과에 `error_code=CANCELLED`를 붙여 Maestro가 Task를 `CANCELLED`로 기록합니다. 실행 중인 명령이 없으면 `TASK_NOT_RUNNING`, 아무 단계도 효과가 없으면 `CANCEL_FAILED`를 반환하고 결과를 바꾸지 않습니다. 커넥터는 `execute_task`·`execute_skill` handler에 task_id를 전달하고, `call_execute_task`는 수락된 goal handle을 `on_goal`로 넘깁니다.
+- **제한**: 정지 스킬이 없는 동작(매니퓰레이션 등)은 끝날 때까지 기다립니다. 실행 중인 스킬 스레드 자체는 강제 종료하지 않으며, 정지 스킬로 하위 Nav2 goal·회전·모션이 끝나야 결과가 돌아옵니다. pause·resume은 지원하지 않습니다.
+- **검증**: `robo_claw_grpc` 커넥터 테스트 23개(신규 취소 테스트 7개)를 생성된 `fleet_control_pb2` 임시 복사본에서 검증합니다. ROS 워크스페이스가 빌드되지 않아 `task unit-test`와 실제 ROS action cancel·실기 정지는 미검증입니다. Maestro 쪽 BT halt·원격 취소 연동은 Maestro 저장소 `docs/BT_STAGE1_REACTIVE_CHANGES.md`에 정리했습니다.
+
 ## 2026-11-12 — 협동 상세 로그와 대시보드 관측 패널
 
 - **Added**: 자율협동의 송수신·판단·정책·실행 결과를 상관 ID가 있는 `[CooperationEvent]` JSON 로그와 유계 SQLite 저널에 기록합니다. 인증 정보 마스킹, 저장 오류·유실 진단과 제한 시간 내 종료를 적용합니다.

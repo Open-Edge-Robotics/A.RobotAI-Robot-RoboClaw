@@ -320,7 +320,7 @@ core의 기본 loop rate는 50Hz, joint state timeout은 1초, 내부 command ti
 
 스레드 기반 timeout은 응답 대기를 끝내지만 스킬 내부 작업을 강제로 중단하지 않습니다. Nav2 등 action 기반 동작은 별도 cancel과 실제 정지 확인이 필요합니다. 따라서 timeout 직후 같은 물리 명령을 다시 실행하지 않습니다.
 
-FleetControl의 `CancelTaskCommand`는 proto에 정의되어 있으나 현재 Robo-Claw handler는 `CANCEL_UNSUPPORTED`를 반환합니다. 원격 Task별 cancel·pause·resume이 완성된 기능이라고 설명하지 않습니다.
+FleetControl `CancelTaskCommand`는 실행 중인 명령을 task_id로 찾아 중단을 시도합니다. 자연어 `ExecuteTask`는 action goal을 cancel하고, 서비스인 `ExecuteSkill`은 호출 자체를 취소할 수 없으므로 로봇에 있는 선점 정지 스킬(실행 중 행동별 `stop_autonomous`·`stop_patrol`·`stop_explore`·`stop_monitor`, 그다음 `stop_cloid_motion`, `stop`)로 동작을 멈춥니다. 한 단계라도 효과가 있으면 취소 응답이 성공이고, 취소된 명령의 최종 결과에는 `error_code=CANCELLED`가 붙습니다. 실행 중인 명령이 없으면 `TASK_NOT_RUNNING`, 아무 단계도 효과가 없으면 `CANCEL_FAILED`를 반환합니다. 정지 스킬이 없는 동작(예: 매니퓰레이션)은 끝날 때까지 기다리며, pause·resume은 지원하지 않습니다.
 
 ### 6.6 Maestro 단절과 긴급 정지
 
@@ -618,7 +618,7 @@ task deps-check
 | ONNX·VLM·조작 인지 | 구현을 확인합니다. | 모델·카메라·depth·TF와 calibration에 의존합니다. |
 | HTTP·메신저·대시보드·MCP | 구현을 확인합니다. | 인터페이스별 보안·외부 의존성을 확인합니다. |
 | FleetControl·journal·replay | 구현을 확인합니다. | 영속 경로·중복 물리 실행·결과 receipt 제약을 확인합니다. |
-| 원격 Task별 취소 | 미지원 handler를 확인합니다. | `CANCEL_UNSUPPORTED`를 반환합니다. |
+| 원격 Task별 취소 | goal cancel과 선점 정지 스킬 handler를 확인합니다. | 정지 스킬이 없는 동작은 멈추지 못하며 실기 검증 전입니다. |
 | core 관절 명령 발행 | 일부 미구현을 확인합니다. | 속도 clamp와 실제 actuator 발행을 구분합니다. |
 | 재시작 후 BT 자동 복구 | 완료 기능으로 확인하지 않습니다. | 실행 중 물리 상태를 운영자가 확인합니다. |
 

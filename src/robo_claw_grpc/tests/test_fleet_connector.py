@@ -20,11 +20,11 @@ class FakeHandlers:
         self.skill_calls = 0
         self.release = asyncio.Event()
 
-    async def execute_task(self, instruction, timeout_sec):
+    async def execute_task(self, instruction, timeout_sec, task_id=""):
         await self.release.wait()
         return {"success": True, "message": instruction}
 
-    async def execute_skill(self, name, params, timeout_sec):
+    async def execute_skill(self, name, params, timeout_sec, task_id=""):
         self.skill_calls += 1
         return {"success": True, "message": name, "params": params}
 

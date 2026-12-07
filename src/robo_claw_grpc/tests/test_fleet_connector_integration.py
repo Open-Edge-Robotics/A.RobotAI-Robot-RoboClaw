@@ -12,10 +12,10 @@ class FakeHandlers:
     def __init__(self):
         self.skill_calls = 0
 
-    async def execute_task(self, instruction, timeout_sec):
+    async def execute_task(self, instruction, timeout_sec, task_id=""):
         return {"success": True, "message": instruction}
 
-    async def execute_skill(self, name, params, timeout_sec):
+    async def execute_skill(self, name, params, timeout_sec, task_id=""):
         self.skill_calls += 1
         return {"success": True, "message": name}
 

@@ -92,12 +92,17 @@ class RoboClawGrpcNode(Node):
         return future.result()
 
     async def call_execute_task(
-        self, instruction: str, context_json: str = "", timeout_sec: float = 300.0
+        self,
+        instruction: str,
+        context_json: str = "",
+        timeout_sec: float = 300.0,
+        on_goal: Any = None,
     ) -> Any:
         """robo_claw_agent의 execute_task 액션을 비동기 호출합니다.
 
         채널 노드의 send_task()와 동일한 경로(ExecuteTask 액션)를 사용해
-        자연어 명령을 LLM 에이전트로 전달합니다.
+        자연어 명령을 LLM 에이전트로 전달합니다. ``on_goal``이 있으면 수락된
+        goal handle을 넘겨, FleetControl 취소가 이 goal을 cancel할 수 있게 합니다.
         """
         import asyncio
 
@@ -131,8 +136,26 @@ class RoboClawGrpcNode(Node):
         else:
             return None
 
+        if on_goal is not None:
+            on_goal(goal_handle)
+
         result_future = goal_handle.get_result_async()
         while not result_future.done():
             await asyncio.sleep(0.05)
 
         return result_future.result()
+
+    async def cancel_execute_task_goal(self, goal_handle: Any, timeout_sec: float = 5.0) -> bool:
+        """수락된 ExecuteTask goal에 취소를 요청하고, 서버가 받아들였는지 반환합니다."""
+        import asyncio
+
+        future = goal_handle.cancel_goal_async()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_sec
+        while not future.done():
+            if loop.time() >= deadline:
+                self.get_logger().warning("ExecuteTask cancel request timed out.")
+                return False
+            await asyncio.sleep(0.05)
+        response = future.result()
+        return bool(getattr(response, "goals_canceling", None))

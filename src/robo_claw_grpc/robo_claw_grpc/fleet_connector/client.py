@@ -227,11 +227,16 @@ class FleetConnector:
         try:
             if payload == "execute_task":
                 timeout = max(1.0, (command.deadline_ms / 1000) - time.time())
-                result = await self.handlers.execute_task(command.instruction, timeout)
+                result = await self.handlers.execute_task(
+                    command.instruction, timeout, task_id=command.task_id
+                )
             elif payload == "execute_skill":
                 timeout = max(1.0, (command.deadline_ms / 1000) - time.time())
                 result = await self.handlers.execute_skill(
-                    command.skill_name, json.loads(command.params_json or "{}"), timeout
+                    command.skill_name,
+                    json.loads(command.params_json or "{}"),
+                    timeout,
+                    task_id=command.task_id,
                 )
             elif payload == "emergency_stop":
                 result = await self.handlers.emergency_stop(command.reason)
