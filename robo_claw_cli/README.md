@@ -138,6 +138,30 @@ ROS를 실행하지 않고 v2 runtime manifest의 schema, revision, LLM, ROS dom
 마스킹되고, 실행 명령 로그(`launch`/`--dry-run`)의 secret 인자도 같은 방식으로
 가려집니다. 요약 로그는 최근 30개만 보관합니다.
 
+### 적용 설정 최종값 (`config-effective`)
+
+캐시된 설정이 런타임에 실제로 소비하는 주요 환경변수의 최종값과 출처(`.env` 또는
+`config.json`)를 표시합니다. 토큰·API 키(`GRPC_PEER_TOKEN`, `SYSTEM1_API_KEY`,
+`LANGFUSE_*` 등)는 마스킹됩니다.
+
+```bash
+./rclaw config-effective former office
+```
+
+### 에이전트 조회·명령 (`status` · `skills` · `task`)
+
+ROS 환경에서 실행 중인 에이전트를 조회하거나 명령하는 `ros2` 래퍼입니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `./rclaw status` | 에이전트 노드 상태 토픽(`/robo_claw_agent_node/status`)을 1회 조회 |
+| `./rclaw skills` | `QueryState` 서비스(`/robo_claw_agent_node/query_state`)로 활성 스킬 목록 조회 |
+| `./rclaw task '<지시문>' [timeout_sec]` | `ExecuteTask` 액션(`/robo_claw_agent_node/execute_task`)으로 태스크 전송(기본 30초) |
+
+```bash
+./rclaw task '방 청소해줘' 60
+```
+
 ### 1. 원격 설정 목록 조회 (`list`)
 
 설정 서버에 등록된 설정 프로필 목록을 표로 조회합니다. 로봇 이름과 환경명이 모두 필요합니다.
@@ -288,7 +312,7 @@ QDRANT_URL=http://10.159.172.74:6333 COLLECTION=robo_claw_former_0045_w2_2f ./rc
 
 공용 플래그: `--robot <user@host>`, `--qdrant-url`, `--collection`, `--container`, `--restart`,
 `-y`/`--yes`, `--dry-run`, `--skip-config`/`--skip-memory`/`--skip-qdrant`. 상세 옵션은
-`docs/RESET_ROBOT_STATE.md`(state), `docs/RESET_ROBOT_STATE_SERVER_DB.md`(full) 참고.
+`docs/RESET_ROBOT_STATE.md` 참고.
 
 ### 7. 버전 / 셸 자동완성
 

@@ -16,7 +16,7 @@
   - `data-root`: `/home/cloi/ws/docker` (`/home/cloi/ws` 196G 파티션 사용, 루트 `/`는 6.5G로 소용량)
 - **RoboClaw 호환성**:
   - `cloi-robo-claw` 컨테이너가 `network_mode: host`로 실행되므로 호스트의 `127.0.0.1:11434`에 별도 브리지 설정 없이 **`http://localhost:11434`**로 직접 접근 가능
-  - `robo_claw_agent`에 `OllamaBridge`(`robo_claw_agent/llm_bridge/ollama.py`)와 Python `ollama==0.6.3` 패키지가 이미 포함되어 있어 이미지 재빌드 불필요
+  - `robo_claw_agent`에 `OllamaBridge`(`robo_claw_agent/llm_bridge/ollama.py`)와 Python `ollama` 패키지(`pyproject.toml`·`Dockerfile` 기준 `ollama>=0.1.0`)가 이미 포함되어 있어 이미지 재빌드 불필요
 
 ---
 

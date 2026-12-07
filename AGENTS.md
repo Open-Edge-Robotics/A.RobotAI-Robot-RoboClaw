@@ -10,8 +10,9 @@ RoboClaw는 ROS 2 기반 로봇 에이전트 런타임입니다.
 | 패키지                | 책임                                       | 주 언어      |
 | --------------------- | ------------------------------------------ | ------------ |
 | `robo_claw_msgs`      | ROS msg/srv/action 및 proto 정의           | IDL/proto    |
-| `task_manager_msgs`   | 태스크 큐용 msg/srv 정의                   | IDL          |
+| `task_manager_msgs`   | CLOiD 모션 명령(`MotionCmd.msg`)           | IDL          |
 | `tofu_msgs`           | CLOiD/TOFU 플랫폼 연동 msg/srv 정의        | IDL          |
+| `lio_fr_system_msgs`  | CLOi LIO `SwitchMode` 와이어 호환 srv      | IDL          |
 | `robo_claw_core`      | 하드웨어 인터페이스, 제어 루프, 속도 제한  | C++          |
 | `robo_claw_agent`     | LLM, planner, skill, memory, safety policy | Python       |
 | `robo_claw_channel`   | HTTP/gRPC/메신저 채널                      | Python       |

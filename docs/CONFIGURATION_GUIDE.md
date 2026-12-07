@@ -193,7 +193,7 @@ Docker 실행:
 
 `--mock-robot`은 기존 서버 동기화·캐시·모델·프롬프트·인증·RAG 설정을 유지하면서
 로봇 의존 스킬을 가짜 성공으로 대체합니다. 로컬 네이티브 실행에서만 지원하며,
-Gazebo·Nav2·Docker 옵션과 함께 사용하지 않습니다.
+Nav2·Docker 옵션과 함께 사용하지 않습니다.
 
 ```bash
 source /opt/ros/jazzy/setup.bash

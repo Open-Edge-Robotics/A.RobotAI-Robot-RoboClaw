@@ -97,6 +97,8 @@ cloi down robo-claw -f
 cloi up robo-claw dev
 ```
 
+Azure 대신 CLOiD 호스트에서 로컬 Ollama API 서버를 구동해 RoboClaw에 연결하는 절차는 [CLOiD_OLLAMA_GUIDE.md](CLOiD_OLLAMA_GUIDE.md)를 참고합니다.
+
 ## RoboClaw 로봇 프로필 (robot_config)
 
 RoboClaw 는 `robot_config` 로 로봇별 토픽·센서·안전 설정을 선택합니다. CLOiD
@@ -435,6 +437,8 @@ DEVBOX_NAME="$(./scripts/cloi.sh devbox --print-name)"
 docker exec -u cloi -t "$DEVBOX_NAME" bash -lc \
   'cd /home/cloi/ws/cloi_entropos && cloi build robo-claw dev'
 ```
+
+> 여기서의 `scripts/cloi.sh`는 이 저장소가 아니라 CLOi 측 작업공간(`cloid_entropos`)의 스크립트로, cloid_entropos 체크아웃 루트에서 실행합니다.
 
 Dev 서비스를 시작합니다.
 

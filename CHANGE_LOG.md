@@ -12,6 +12,16 @@ AGENTS.md §12.1(세션 산출물·점검 보고서 커밋 금지)에 따라 저
 - **제한**: 정지 스킬이 없는 동작(매니퓰레이션 등)은 끝날 때까지 기다립니다. 실행 중인 스킬 스레드 자체는 강제 종료하지 않으며, 정지 스킬로 하위 Nav2 goal·회전·모션이 끝나야 결과가 돌아옵니다. pause·resume은 지원하지 않습니다.
 - **검증**: `robo_claw_grpc` 커넥터 테스트 34개(신규 취소 테스트 7개, upstream 병합 후)를 생성된 `fleet_control_pb2` 임시 복사본에서 검증합니다. ROS 워크스페이스가 빌드되지 않아 `task unit-test`와 실제 ROS action cancel·실기 정지는 미검증입니다. Maestro 쪽 BT halt·원격 취소 연동은 Maestro 저장소 `docs/BT_STAGE1_REACTIVE_CHANGES.md`에 정리했습니다.
 
+## 2026-12-07 — 문서 현행화와 분산 문서 통합(AGENTS.md §12)
+
+- **Removed**: 루트 `commit.md`(AI 세션 변경 노트)를 삭제했습니다. 내용이 이 파일의 일별 항목(2026-09-14·10-08·10-24)에 이미 기록되어 있어 §12.1 금지 유형(세션 노트)에 해당합니다.
+- **Removed(통합)**: `docs/SYSTEM1_FAST_ROUTER_DESIGN.md`·`docs/SYSTEM1_LAYA_REQUEST_FLOW_ANALYSIS.md`를 `docs/SYSTEM1_FAST_ROUTER.md` 10장(구현 구조와 요청 흐름)으로 통합했습니다(구현된 설계안의 설계안 단독 문서 남기지 않는 §12.1, 주제당 파일 1개 §12.2). `docs/RESET_ROBOT_STATE_SERVER_DB.md`를 `docs/RESET_ROBOT_STATE.md`로, `api-reference/API-reference.md`를 `docs/HTTP_API.md`(시나리오 호출 예시)로 통합하고 `api-reference/` 디렉터리를 삭제했습니다.
+- **Changed**: README 상세 가이드 표에 `docs/CLOiD_OLLAMA_GUIDE.md` 행을 추가했습니다(추가 시 누락되었던 것). README 시뮬레이션 예시에서 `--nav2`/`--slam`을 내리고 stub 엔진에서 무시된다는 설명과 시각화 예시를 추가했습니다. README·AGENTS.md 패키지 표에 `task_manager_msgs`·`tofu_msgs`·`lio_fr_system_msgs`를 추가하고 `task_manager_msgs` 설명을 실제 내용(`MotionCmd.msg`)에 맞게 고쳤습니다.
+- **Changed**: `docs/SIMULATION.md` — `detect_basic` 시나리오 행 추가, 2.4~2.6 절 번호 순서 정리, MuJoCo 백엔드의 카메라 RGB-D 렌더·조작 파지 판정과 모순되던 오래된 서술("아직 하지 않는 것: 카메라 렌더…"·"파지용 관절/그리퍼 모델은 아직 넣지 않았습니다"·"T2(Gazebo)")를 수정했습니다. `docs/TECHNICAL_DOCUMENT.md` — 기준 커밋을 `62cac17`(2026-11-25)로, 공통 설정 계약 버전을 2.14.0으로 갱신했고 Gazebo 시뮬레이션 서술을 수정했습니다.
+- **Changed**: `docs/CLOiD_OLLAMA_GUIDE.md`의 `ollama` 패키지 고정 설명을 `>=0.1.0`(pyproject.toml·Dockerfile 실제 값)으로 수정했습니다. `docs/SKILL_MANAGER_AND_TOOLS.md`의 전체 스킬 수를 106→104(Butler 스킬 제거 전 카운트)로 수정했습니다. `docs/CLOiD_GUIDE.md`에 `scripts/cloi.sh`가 CLOi 측(`cloid_entropos`) 스크립트임을 명확히 하고 CLOiD_OLLAMA_GUIDE 상호 링크를 추가했습니다. `docs/CONFIGURATION_GUIDE.md`의 `--mock-robot` 안내에서 제거된 Gazebo 옵션 언급을 삭제했습니다. `former/former0045/README.md`에 `last_pose.yaml` 초기 위치 반영 설명을 추가했습니다(0047에는 있었음). `robo_claw_cli/README.md`에 미문서화 명령 `config-effective`·`status`·`skills`·`task`를 추가했습니다.
+- **Changed**: 소스의 문서 참조 주석 3건(`agent_node/system1_router.py`·`agent_node/fast_router.py` 독스트링, `robo_claw_cli/cmd/run.go` 주석)을 갱신해 삭제/통합된 문서를 가리키지 않게 했습니다.
+- **검증**: `python3 scripts/validate_skill_catalog.py --strict-docs` — 소스 스킬 104개 = 문서 등재 104개 일치. 저장소 전체 마크다운 상대 링크 검사 — 남은 참조는 이 파일의 과거 항목뿐이며 이력 보존 원칙대로 원문을 유지합니다. 수정한 Python 2파일 `python3 -m py_compile` 통과. 이 호스트에는 `task`·`go`·`node` 도구가 없어 `task verify`/`task unit-test`/`task lint` 게이트는 실행하지 못했습니다(문서·주석 변경만 포함, 실행 동작 변경 없음).
+
 ## 2026-11-20 — Ollama 클라우드 모델에서 `num_predict: -1` 이 400 오류로 거부되던 문제 수정
 
 - **Fixed**: `RC_OLLAMA_OPTIONS_JSON` 의 `num_predict: -1`(로컬 추론에서 "무제한")을 `gemma4:31b-cloud` 같은 클라우드 모델에 그대로 보내면 요청이 ollama.com 프록시로 전달되며 `max_tokens` 로 변환되고, `max_tokens must be positive, got: -1`(HTTP 400)로 거부되어 `Failed to obtain LLM plan` 으로 에이전트가 응답하지 못했습니다. 같은 옵션에서 `num_predict` 만 빼면 정상 응답하는 것을 `POST /api/chat` 으로 확인했습니다.

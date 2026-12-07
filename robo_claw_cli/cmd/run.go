@@ -369,8 +369,8 @@ func SimCmd() *wcli.Command {
 			if nav2 {
 				extraArgs = append(extraArgs, "use_nav2:=true")
 			}
-			// 시뮬레이션 엔진은 Jazzy(Harmonic) 또는 stub 만 있다. 지정하지 않으면
-			// gz 로 해석되어 launch 기본값과 같은 값이 전달된다.
+			// Gazebo 경로 제거로 지원 엔진은 stub 뿐이다. 지정하지 않아도
+			// ResolveSimEngine 이 stub 로 정규화해 전달된다.
 			if backendName != "" && !hasLaunchArg(extraArgs, "sim_backend") {
 				extraArgs = append(extraArgs, fmt.Sprintf("sim_backend:=%s", backendName))
 			}

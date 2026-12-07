@@ -125,8 +125,9 @@ MuJoCo 백엔드의 설계와 한계는 다음과 같습니다.
 - 충돌 규칙은 운동학 백엔드와 같습니다. 접촉이 감지되면 충돌 카운트를 올리고 그
   tick의 남은 이동을 버립니다.
 - LaserScan은 `mj_ray`로 합성하며 로봇 body는 광선 대상에서 제외합니다.
-- 아직 하지 않는 것: 카메라 렌더, 관절/파지 동역학, 물체 질량·마찰. 이들은
-  후속 단계(조작·인지 검증)에서 추가합니다.
+- 카메라 RGB-D 렌더(2.6)와 조작 관절·파지 판정(2.3)이 추가되어 물체 질량·마찰
+  (고정값)까지 지원합니다. 재현하지 않는 것은 실제 매니퓰레이터의 관절 구성·IK와
+  마찰 기반 파지력입니다(5장).
 
 ### 2.3 조작·파지 판정 (실험적, `mujoco` 백엔드)
 
@@ -181,7 +182,7 @@ ros2 run robo_claw_sim sim_runner --backend mujoco \
 튜닝하지 않았습니다. `task sim-compare` 는 조작 시나리오를 기본 비교에서 제외합니다
 (kinematic 백엔드가 조작을 지원하지 않음).
 
-### 2.6 Nav2 와의 관계
+### 2.4 Nav2 와의 관계
 
 시뮬레이터는 **자체 내비게이션 액션 서버**(`/navigate_to_pose`, `/spin`,
 `/follow_waypoints`)를 제공하므로, 에이전트 스킬로 로봇을 움직이는 데는 Nav2가
@@ -231,7 +232,7 @@ footprint·장애물·객체를 발행합니다. RViz 설정은
 켜져 있습니다. 원격 리뷰가 필요하면 `foxglove_bridge`를 같은 토픽에 붙이면 됩니다
 (별도 설치: `sudo apt install ros-jazzy-foxglove-bridge`).
 
-### 2.4 카메라 RGB-D 렌더 (실험적, `mujoco` 백엔드)
+### 2.6 카메라 RGB-D 렌더 (실험적, `mujoco` 백엔드)
 
 `mujoco` 백엔드는 로봇 헤드 카메라(`head_cam`, 정적 TF `base_link→camera_link`와 같은
 위치/자세)로 오프스크린 렌더를 수행합니다. `publish_camera:=true` 로 켜면
@@ -303,17 +304,19 @@ injections:
 | TF | `map`→`odom`(정적), `odom`→`base_link`(동적), `base_link`→`base_scan`·`camera_link`(정적) | 위치추정을 대체 |
 | 액션 | `/navigate_to_pose`, `/spin`, `/follow_waypoints` | `nav2_msgs` 동일 타입 |
 
-카메라 영상은 생성하지 않고 정답 기반 `Detection2DArray`만 발행합니다. 영상
-렌더링이 필요한 검증은 T2(Gazebo)를 사용합니다.
+`kinematic` 백엔드는 카메라 영상을 생성하지 않고 정답 기반 `Detection2DArray`만
+발행합니다. 카메라 영상(RGB-D)이 필요한 검증은 `mujoco` 백엔드의 오프스크린
+렌더(`publish_camera:=true`, 2.6)를 사용합니다.
 
 ## 5. 한계
 
-- 파지 역학·마찰·접촉력은 재현하지 않습니다. 파지 성공/실패는 시나리오가
-  선언하고 조작 액션 서버가 그대로 반환합니다. (`mujoco` 백엔드는 접촉 해석 기반을
-  제공하지만, 파지용 관절/그리퍼 모델은 아직 넣지 않았습니다.)
+- `kinematic` 백엔드는 조작을 지원하지 않습니다. `mujoco` 백엔드는 3축 슬라이더 팔·
+  평행 조 그리퍼와 접촉·조 간격 기반 파지 판정(2.3)을 제공하지만, 실제 매니퓰레이터의
+  관절 구성·IK는 재현하지 않고 마찰 기반 파지력도 튜닝하지 않았습니다.
 - 장애물 회피는 제어 법칙 기반이며 Nav2의 costmap/플래너 동작과 같지 않습니다.
   Nav2 파라미터나 BT 동작을 검증하려면 T2를 사용합니다.
-- 카메라 영상·점유 격자 갱신(SLAM)은 제공하지 않습니다.
+- 카메라 영상은 `mujoco` 백엔드만 오프스크린 렌더를 제공하며(2.6), 점유 격자
+  갱신(SLAM)은 제공하지 않습니다.
 - `use_sim_time`은 기본 `false`입니다. `/clock` 발행(`publish_clock:=true`)은
   옵션이며, 켜는 경우 소비 노드도 `use_sim_time:=true`로 맞춰야 합니다.
 
@@ -331,7 +334,7 @@ task test            # ROS 그래프 테스트 + colcon test 포함
 출력하고, 실행 오류나 판정 불일치가 있으면 exit 1로 끝납니다. 백엔드 동작을 바꿀 때
 이 표의 주행 거리 차이가 커지면 물리 모델이 어긋난 신호로 봅니다.
 
-2026-11-17 기준 저장소 시나리오 7개가 모두 두 백엔드에서 같은 판정을 냈습니다
+2026-11-17 기준 내비게이션 판정 시나리오 7개가 모두 두 백엔드에서 같은 판정을 냈습니다
 (판정 불일치 0건, 최대 주행거리 차이 0.5%, 평균 0.3%, 전체 실행 약 5분).
 
 | 시나리오 | 확인하는 것 |
@@ -343,6 +346,7 @@ task test            # ROS 그래프 테스트 + colcon test 포함
 | `navigate_obstacle_field` | 장애물이 흩어진 넓은 방에서 회피 주행 |
 | `navigate_small_room` | 좁은 방에서 벽에 붙은 목표 왕복(근접 충돌 판정) |
 | `navigate_scan_drop` | `/scan` 발행 중단 주입 하에서 판정 유지 |
+| `detect_basic` | 검출 판정: 정답 기반 `Detection2DArray` 발행 → `expect.detected_objects` 비교 |
 | `grasp_basic` | (mujoco 전용) 접근→폐합→들어올리기 후 파지 성공 판정 |
 
 시나리오를 추가하면 `tests/test_scenario.py::test_shipped_scenario_is_valid`가 스키마와

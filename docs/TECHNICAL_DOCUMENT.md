@@ -9,10 +9,10 @@
 | 작성일 | 2026-11-17 |
 | 대상 소프트웨어 | Robo-Claw / RoboClaw |
 | 선언 소프트웨어 버전 | `0.1.0` (`pyproject.toml` 기준) |
-| 기준 커밋 | `23530cab4989ed55fad6424089afe6764378f372` |
-| 기준 커밋 일자 | 2026-11-17 |
-| 기준 커밋 제목 | `fix(cli): 시뮬레이터 실행 경로의 죽은 Gazebo 경로 제거와 CLI 절차 문서화` |
-| 공통 설정 계약 버전 | `2.13.0` (`contracts/contract.lock.json` 기준) |
+| 기준 커밋 | `62cac173ee9127ffe77008addb35fd7cb2163457` |
+| 기준 커밋 일자 | 2026-11-25 |
+| 기준 커밋 제목 | `fix(llm_bridge): Ollama 클라우드 모델에서 0 이하 num_predict 제거` |
+| 공통 설정 계약 버전 | `2.14.0` (`contracts/contract.lock.json` 기준) |
 | 구성 참고 | Robo-Claw Maestro의 `docs/TECHNICAL_DOCUMENT.md` |
 
 > 선언 버전은 정식 릴리스, 안전 인증 또는 실기기 인수 완료를 의미하지 않습니다. 본문은 기준 커밋의 소스와 저장소 가이드를 근거로 설명하며, 물리 동작과 성능은 로봇 모델·드라이버·배포 환경별로 검증해야 합니다. 별도 표시가 없는 파일 경로는 Robo-Claw 저장소 루트를 기준으로 합니다.
@@ -126,7 +126,7 @@ Robo-Claw는 Maestro 없이도 독립 실행합니다. Maestro의 Mission Behavi
 
 모든 로봇 명령이 C++ core를 통과하지는 않습니다. 주행 스킬은 Nav2 action을 사용하고, Stretch·AGX 조작은 드라이버 action·service·topic을 직접 사용합니다. 따라서 core의 watchdog이나 속도 제한을 전체 제어 경로에 대한 하드웨어 안전 인터록으로 해석하지 않습니다.
 
-실기 구성은 로봇 드라이버·TF·센서와 Robo-Claw를 연결합니다. 시뮬레이션은 Gazebo·Nav2·AMCL 또는 SLAM 경로와 Gazebo 없이 동작하는 `robo_claw_sim` 경로를 제공합니다. 전용 시뮬레이터는 센서·지도·내비게이션 액션을 합성하지만 물리·카메라 영상·실제 Nav2 동작을 대체하지 않습니다. 로컬·컨테이너·원격 프로필 실행은 launch 조립과 설정 우선순위가 다르므로 실행 방식을 고정하여 운영합니다.
+실기 구성은 로봇 드라이버·TF·센서와 Robo-Claw를 연결합니다. 시뮬레이션은 Gazebo 없이 동작하는 전용 시뮬레이터 `robo_claw_sim`(kinematic·MuJoCo 백엔드)과 실제 Nav2를 병행하는 경로를 제공합니다. 전용 시뮬레이터는 센서·지도·내비게이션 액션을 합성하며(MuJoCo 백엔드는 접촉 물리와 카메라 RGB-D 렌더를 추가로 제공), 실제 Nav2 동작은 대체하지 않습니다. 로컬·컨테이너·원격 프로필 실행은 launch 조립과 설정 우선순위가 다르므로 실행 방식을 고정하여 운영합니다.
 
 ## 3. 핵심 모델과 실행 계약
 
@@ -428,7 +428,7 @@ Discord·Slack·Telegram을 선택적으로 활성화하고 메시지를 에이�
 
 | 구성 | 기준 |
 | --- | --- |
-| ROS 환경 | Jazzy·Ubuntu 24.04를 로컬 개발 기준으로 사용합니다. 시뮬레이션(Gazebo Harmonic)도 Jazzy만 지원하며, Humble 시뮬레이션 경로는 제거되었습니다. |
+| ROS 환경 | Jazzy·Ubuntu 24.04를 로컬 개발 기준으로 사용합니다. 시뮬레이션은 Gazebo 없는 전용 시뮬레이터(`robo_claw_sim`)를 사용하며, Gazebo 경로는 제거되었습니다. |
 | Python 선언 | `>=3.10,<3.13`을 요구합니다. 실제 ROS 배포판 Python과 함께 맞춥니다. |
 | 빌드 | colcon, C++ toolchain, ROS dependencies, Go, Task를 사용합니다. |
 | Python 도구 | uv·pip와 pytest·ruff를 사용합니다. |
@@ -461,16 +461,13 @@ task unit-test
 ./rclaw sim --engine stub \
   --scenario src/robo_claw_sim/scenarios/navigate_basic.yaml
 
-# Gazebo 경로의 Nav2 시뮬레이션을 시작합니다.
-./rclaw sim --nav2
-
 # 중앙 프로필·LLM을 유지하고 로봇 동작만 대체합니다.
 ./rclaw launch former <environment> --mock-robot
 ```
 
 `--engine stub`은 `robo_claw_sim`으로 ROS 센서·액션 경로를 검증하고, `--mock-robot`은
 네이티브 실행에서 로봇 동작만 대체합니다. 두 경로의 검증 범위는 다릅니다.
-`--mock-robot`은 Docker·Gazebo·Nav2 옵션과 함께 사용하지 않으며 ROS generated interfaces와
+`--mock-robot`은 Docker·Nav2 옵션과 함께 사용하지 않으며 ROS generated interfaces와
 LLM·RAG 등 로봇 외 의존성은 여전히 필요합니다.
 
 ### 9.4 중앙 설정과 배포

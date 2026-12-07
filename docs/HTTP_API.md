@@ -160,6 +160,50 @@ curl -X POST http://127.0.0.1:8080/skill \
 | `skill_name` | string | 실행할 스킬 이름 |
 | `params`     | object | 스킬 파라미터    |
 
+## 시나리오 호출 예시
+
+별도 호출 터미널에서 실제 주소와 토큰을 지정합니다.
+
+```bash
+export ROBOCLAW_HTTP_URL=http://127.0.0.1:8080
+export RC_HTTP_READONLY_TOKEN='<설정한 읽기 토큰>'
+export RC_HTTP_CONTROL_TOKEN='<설정한 제어 토큰>'
+```
+
+### 장소 좌표 조회
+
+```bash
+# 현재 좌표에서 기억된 장소명 역조회
+curl -sS --max-time 20 -X POST "$ROBOCLAW_HTTP_URL/skill" \
+  -H "Authorization: Bearer $RC_HTTP_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"skill_name":"identify_location","params":{}}'
+
+# 장소명·별칭으로 좌표 조회
+curl -sS --max-time 20 -X POST "$ROBOCLAW_HTTP_URL/skill" \
+  -H "Authorization: Bearer $RC_HTTP_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"skill_name":"get_location","params":{"location_name":"거실"}}'
+```
+
+### 이동 요청
+
+다음 요청은 실제 로봇 이동을 유발합니다. 등록 장소·측위·주행 안전 준비를 확인한 뒤 실행합니다.
+직접 `/skill` 호출은 planner의 사전 준비 단계를 만들지 않으므로 안전 게이트가 거부하면
+로봇별 자세 준비를 먼저 완료합니다. 클라이언트 curl timeout은 로봇 취소를 뜻하지 않습니다.
+
+```bash
+curl -sS --max-time 180 -X POST "$ROBOCLAW_HTTP_URL/skill" \
+  -H "Authorization: Bearer $RC_HTTP_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"skill_name":"navigate_to","params":{"target_name":"거실"}}'
+
+curl -sS --max-time 180 -X POST "$ROBOCLAW_HTTP_URL/task" \
+  -H "Authorization: Bearer $RC_HTTP_CONTROL_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"instruction":"거실로 이동해"}'
+```
+
 ## 오류 코드
 
 | 코드  | 의미                               |

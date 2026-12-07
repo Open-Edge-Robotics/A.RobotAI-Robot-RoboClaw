@@ -1,6 +1,6 @@
 # System 1 Fast Router(Laya) 사용 가이드
 
-이 문서는 robo-claw에 System 1 Fast Router를 설정해 사용하는 절차를 설명합니다. 다루는 범위는 Laya 서버 실행, robo-claw에 추가할 환경변수, 실행 방식별 환경변수 전달 방법, 단계별 적용, 롤백, 문제 해결입니다. 설계 배경과 단계별 도입 계획은 [SYSTEM1_FAST_ROUTER_DESIGN.md](SYSTEM1_FAST_ROUTER_DESIGN.md)를 참고합니다.
+이 문서는 robo-claw에 System 1 Fast Router를 설정해 사용하는 절차를 설명합니다. 다루는 범위는 Laya 서버 실행, robo-claw에 추가할 환경변수, 실행 방식별 환경변수 전달 방법, 단계별 적용, 롤백, 문제 해결입니다. 구현 구조와 요청 처리 흐름은 10장에 정리했습니다.
 
 > Jev(TypeSafe AI)는 유료 API(billing 등록 필요)라 기본 경로로 사용하지 않습니다. 이 가이드는 자체 호스팅하는 오픈 웨이트 모델 [Laya](https://huggingface.co/convaiinnovations/laya)(Apache 2.0)를 기준으로 합니다. 두 모델은 같은 `POST /v1/systemone` 스키마를 쓰므로 나중에 Jev로 바꿀 때는 환경변수만 변경합니다(4.3절).
 
@@ -183,7 +183,7 @@ curl -s http://<laya-host>:8000/v1/systemone \
 - `routing.model`이 **multilingual** 체크포인트인지 확인합니다. 루트(영어) 체크포인트는 한국어를 지원하지 않습니다.
 - `GET /health`는 체크포인트가 실제로 어느 장치(cuda/cpu)에서 계산되는지 보여 줍니다.
 
-> 모델 카드 기준으로 기본 체크포인트는 zero-shot 정확도가 낮습니다(typed-decisions 0.362, fine-tune 후 0.766). 운영 적용 전에 5장의 평가를 반드시 수행합니다. 오실행이 많으면 robo-claw 데이터로 fine-tune한 체크포인트를 사용합니다(설계 문서 3.5절).
+> 모델 카드 기준으로 기본 체크포인트는 zero-shot 정확도가 낮습니다(typed-decisions 0.362, fine-tune 후 0.766). 운영 적용 전에 5장의 평가를 반드시 수행합니다. 오실행이 많으면 robo-claw 데이터로 fine-tune한 체크포인트를 사용합니다.
 
 ## 4. robo-claw 환경변수
 
@@ -424,3 +424,71 @@ python3 scripts/system1_eval.py --router laya --endpoint http://<laya-host>:8000
 - 복합 명령(`looks_compound`)은 Laya를 호출하지 않고 LLM으로 넘깁니다.
 - 저장소의 runtime contract는 라우터 항목과 `SYSTEM1_STEP_ROUTING`을 설정 필드로 등록합니다. 실제 AI Config Server UI가 사용하는 contract 버전과 필드 노출 여부는 배포본에서 확인합니다. Thor 내장 서버 항목(`SYSTEM1_LOCAL_*`, `SYSTEM1_HEALTH_WAIT_SEC`)은 별도 전달 경로가 필요합니다.
 - `./rclaw launch --docker`는 컨테이너에 GPU 옵션을 넘기지 않습니다. Thor GPU를 쓰려면 `scripts/run_robo_claw_docker.sh --gpu` 또는 같은 의미의 compose 설정을 사용합니다.
+
+## 10. 구현 구조와 요청 흐름
+
+이 절은 사전 라우터의 구현 구조와 사용자 요청이 규칙·Laya 사전 라우터와 System 2를 거쳐 실행되는 경로를 설명합니다. 경로는 `src/robo_claw_agent/robo_claw_agent/agent_node/`를 기준으로 합니다.
+
+### 10.1 판단과 실행 분리
+
+사전 라우터는 LLM planner 앞에서 `direct_skill`, `simple_reply`, `llm` 중 하나를 반환합니다. 라우터 자체가 로봇 명령을 실행하거나 복합 작업을 분해하지 않습니다. 실행 계층이 결과를 소비하고 입력·정책·주행 안전 검사를 적용합니다.
+
+| 구성 | 구현 | 책임 |
+| --- | --- | --- |
+| 결과 계약 | `fast_router.py:RouteDecision` | `kind`, `skill`, `params`, `background`, `reply`, `intent`, `confidence`, `source`, `fallback`, `latency_ms`, `hint`를 보관합니다. |
+| 규칙 라우터 | `fast_router.py:RuleRouter` | 직접 스킬 규칙과 단순 대화 패턴을 판정합니다. |
+| Laya 클라이언트 | `system1_router.py:SystemOneClient` | `/v1/systemone` HTTP 요청과 인증·timeout을 처리합니다. |
+| Laya 해석 | `system1_router.py:SystemOneRouter` | 분류 결과의 확신도·scope·모호성·이동 필요 여부를 검사합니다. |
+| 선택과 폴백 | `system1_router.py:SelectedRouter` | 선택한 라우터를 호출하고 장애 시 규칙 라우터로 대체합니다. |
+| 설정 | `system1_router.py:System1Config` | `SYSTEM1_*` 환경변수를 읽습니다. |
+
+실제 인터페이스는 `async decide(node, instruction) -> RouteDecision`입니다. 판단 불가는 `None` 대신 `kind="llm"`으로 표현합니다.
+
+### 10.2 기본 네이티브 도구 호출 경로
+
+`llm_tool_calling=true`이고 provider가 이를 지원하면 복합 요청도 원문을 하나의 도구 대화에 전달합니다. 분해기·하위 단계 Eligibility Gate를 호출하지 않습니다.
+
+```text
+사용자 요청 → 문맥 수집 → Rule 또는 Laya → llm
+  → API tools와 원문을 전달
+  → 모델의 tool_calls를 검증·실행
+  → 호출 ID에 대응하는 tool 결과를 같은 대화에 추가
+  → 후속 모델 요청 또는 최종 답변
+```
+
+Ollama에서는 같은 작업의 assistant `thinking`, `content`, `tool_calls` 원본을 후속 요청에 보존합니다. 사용자에게는 사고 과정이 아닌 사용자용 문장만 전달합니다. 입력 schema·스킬 정책·주행 안전 검사를 적용하며 모델의 선택을 키워드로 교체하지 않습니다.
+
+### 10.3 JSON 계획과 작업 분해 경로
+
+`llm_tool_calling=false`이거나 provider가 네이티브 도구 호출을 지원하지 않으면 JSON 계획을 사용합니다. `enable_task_decomposition=true`이고 복합 명령일 때만 `TaskDecomposer`가 자연어 하위 지시문을 생성합니다.
+
+```text
+사용자 요청 → 문맥 수집 → Rule 또는 Laya → llm
+  → JSON 경로 + 분해 활성 + 복합 명령 검사
+  → TaskDecomposer의 단계 생성
+  → 단계별 Eligibility Gate와 선택적 사전 라우팅
+  → 처리되지 않은 단계는 LLM planner
+  → 결과를 다음 단계 문맥에 전달
+```
+
+단계 수는 기본 최대 6개이며, 분해 실패 시 원문을 한 단계로 사용합니다. 각 단계는 기본 1회 재시도하고 계속 실패하면 이후 단계를 중단합니다. `SYSTEM1_STEP_ROUTING=off|shadow|on`은 이 분해 경로에만 영향을 줍니다. 자세한 관문 기준은 [SYSTEM1_ELIGIBILITY_GATE.md](SYSTEM1_ELIGIBILITY_GATE.md)를 참고합니다.
+
+복합 명령은 Laya 질의를 생략해 System 2로 넘깁니다. Laya의 복합 명령 가드가 작동하면 `source=laya`여도 실제 서버 질의는 하지 않습니다. 명시적인 정리 시연용 직접 경로는 `direct_skills.py:direct_cleanup_demo_skill`의 별도 조건을 따릅니다.
+
+"집안에서 널려있는 수건을 수거해서 바구니에 넣어줘" 같은 요청을 Laya가 직접 분해하거나 물리 실행하지 않습니다. System 2가 도구를 선택하며 실제 호출 결과는 모델·등록 스킬·로봇 능력에 따라 달라집니다. `tidy_home`은 폐기물·수건·쿠션·명확한 빨래 후보를 구분합니다. 실제 집기·배치는 해당 유형의 승인 보관 장소와 비추정 3D 목표, 집기부터 배치까지의 유효한 계획, 등록된 조작 능력이 모두 필요합니다. 조건이 없으면 확인 요청·위임·미처리로 보고합니다. `cleanup_demo`는 고정 시연 모션 요청이며 물체 이동이나 실제 정리 완료를 뜻하지 않습니다.
+
+### 10.4 구현 위치
+
+| 경계 | 소스 |
+| --- | --- |
+| 최상위 라우팅·분해 진입 조건 | `agent_node/execution.py` |
+| 규칙 라우터·결과 형식 | `agent_node/fast_router.py` |
+| Laya 질의·장애 폴백 | `agent_node/system1_router.py` |
+| 하위 지시문 분해·실행 | `agent_node/task_planner.py` |
+| LLM 도구·JSON 실행 루프 | `agent_node/planner/llm_planner.py` |
+
+실행 방식별 환경변수 전달은 4.5절, 네이티브 도구 호출 스위치는 [CONFIGURATION_GUIDE.md](CONFIGURATION_GUIDE.md)를 참고합니다.
+
+### 10.5 관측
+
+`RouteDecision.trace_metadata()`는 `route.kind`, `route.source`, `route.fallback`, `route.latency_ms`와 값이 있는 `route.intent`, `route.confidence`, `route.skill`, `route.hint`를 기록합니다. `source=laya`만으로 실제 서버 질의 여부를 판정하지 않습니다. 기록과 평가 방법은 [LLM_TRACING.md](LLM_TRACING.md)를 참고합니다.

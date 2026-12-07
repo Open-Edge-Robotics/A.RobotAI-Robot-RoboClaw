@@ -1,6 +1,6 @@
 """LLM 호출 전 사전 라우팅 계층 (System 1 Fast Router).
 
-설계: ``docs/SYSTEM1_FAST_ROUTER_DESIGN.md``
+설계와 요청 흐름: ``docs/SYSTEM1_FAST_ROUTER.md`` (10장 구현 구조와 요청 흐름)
 
 사전 라우팅(그룹 A)은 요청이 LLM planner(System 2)로 가기 전에 경로를 정한다.
 

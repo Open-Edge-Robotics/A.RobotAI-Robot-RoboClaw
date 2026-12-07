@@ -25,6 +25,9 @@ OpenClaw(Node.js AI 비서 플랫폼)의 ROS2 네이티브 버전.
 | 패키지                | 언어       | 역할                                                                                                                                                             |
 | --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `robo_claw_msgs`      | IDL        | ROS msg/srv/action 정의. gRPC proto는 `robo_claw_channel/proto`와 `robo_claw_grpc/proto`에서 관리합니다.                                                                                                                          |
+| `task_manager_msgs`   | IDL        | CLOiD 모션 명령(`MotionCmd.msg`)                                                                                                                                                    |
+| `tofu_msgs`           | IDL        | CLOiD/TOFU 플랫폼 스크립트 실행(`RunScript.action`, tofupy script_runner 노드가 서빙)                                                                            |
+| `lio_fr_system_msgs`  | IDL        | CLOi LIO `SwitchMode` 와이어 호환 인터페이스 부분집합(위치추정 모드 전환·초기 위치 시드, CLOiD 초기 위치 경로가 사용)                                                          |
 | `robo_claw_core`      | **C++**    | 실시간 HW 인터페이스, 속도 제한 가드레일, 50Hz 제어 루프                                                                                                         |
 | `robo_claw_agent`     | **Python** | LLM 브릿지, 스킬 매니저, RAG 기반 메모리 관리, 플래너                                                                                                            |
 | `robo_claw_discovery` | **Python** | ROS2 그래프 및 네트워크 내 타 에이전트 자동 탐색                                                                                                                 |
@@ -188,19 +191,19 @@ Gazebo 없이 도는 전용 시뮬레이터 `robo_claw_sim`을 제공합니다.
 Gazebo 경로(Harmonic/Turtlebot4, Classic/Turtlebot3)는 제거되었습니다.
 
 ```bash
-# 기본 시뮬레이션
+# 기본 시뮬레이션 (내비게이션 액션 서버는 기본 활성화)
 ./rclaw sim
 
 # Gazebo 없이 시나리오 검증
 ./rclaw sim --engine stub \
   --scenario src/robo_claw_sim/scenarios/navigate_basic.yaml
 
-# 내비게이션 및 AMCL(위치추정) 활성화
-./rclaw sim --nav2
-
-# SLAM(맵 생성) 및 내비게이션 활성화
-./rclaw sim --slam
+# 시각화: RViz 마커 / MuJoCo 뷰어
+./rclaw sim --viz
+./rclaw sim --sim-backend mujoco --viewer
 ```
+
+`--nav2`·`--slam` 플래그는 제거된 Gazebo 경로의 잔여 옵션입니다. stub 엔진은 자체 내비게이션 액션 서버를 항상 제공하므로 이 인자는 무시됩니다. 실제 Nav2를 병행하는 절차는 [docs/SIMULATION.md](docs/SIMULATION.md)를 참고하세요.
 
 ## 💬 인터페이스 연동
 
@@ -283,7 +286,7 @@ python3 scripts/system1_eval.py --router both --endpoint http://<laya-host>:8000
 
 > `SYSTEM1_*`는 에이전트가 환경변수로 직접 읽습니다. `./rclaw launch`는 AI Config Server 웹 설정의 System 1 섹션 값을, `scripts/run_robo_claw_docker.sh`는 `.env`를 전달합니다. `./rclaw run`은 `.env`를 전달하지 않으므로 셸에서 `export`합니다.
 
-전체 환경변수, 실행 방식별 설정 위치, 단계별 적용(그림자 → readonly → navigation), 동작 확인, 문제 해결은 **[docs/SYSTEM1_FAST_ROUTER.md](docs/SYSTEM1_FAST_ROUTER.md)**를 참고하세요. 설계 배경: [docs/SYSTEM1_FAST_ROUTER_DESIGN.md](docs/SYSTEM1_FAST_ROUTER_DESIGN.md)
+전체 환경변수, 실행 방식별 설정 위치, 단계별 적용(그림자 → readonly → navigation), 동작 확인, 문제 해결, 구현 구조와 요청 흐름은 **[docs/SYSTEM1_FAST_ROUTER.md](docs/SYSTEM1_FAST_ROUTER.md)**를 참고하세요.
 
 ## 🔍 ONNX 객체 인식 (`robo_claw_vision`)
 
@@ -448,21 +451,19 @@ README는 핵심 개요만 담고 있습니다. 기능별 상세 설정과 레�
 | [docs/MESSENGER_GUIDE.md](docs/MESSENGER_GUIDE.md)                           | Discord/Slack/Telegram 연동 가이드                                        |
 | [docs/DASHBOARD.md](docs/DASHBOARD.md)                                       | 웹 대시보드(`robo_claw_dashboard`) 상태·협동 관측·지도 이동 메시지                  |
 | [docs/LLM_TRACING.md](docs/LLM_TRACING.md)                                   | LLM 트레이싱/모니터링(LangSmith + Langfuse) 활성화                        |
-| [docs/SYSTEM1_FAST_ROUTER.md](docs/SYSTEM1_FAST_ROUTER.md)                   | System 1 Fast Router(Laya) 설정·환경변수·운영 가이드                      |
+| [docs/SYSTEM1_FAST_ROUTER.md](docs/SYSTEM1_FAST_ROUTER.md)                   | System 1 Fast Router(Laya) 설정·환경변수·운영 가이드, 구현 구조·요청 흐름 |
 | [docs/SYSTEM1_LAYA_DOCKER.md](docs/SYSTEM1_LAYA_DOCKER.md)                   | Laya 서버 Docker 실행(같은 호스트 AGX Orin / 다른 호스트 엣지 서버)       |
 | [docs/SYSTEM1_ELIGIBILITY_GATE.md](docs/SYSTEM1_ELIGIBILITY_GATE.md)         | 복합 명령 하위 단계의 사전 라우팅 적격성 판정(Eligibility Gate)           |
-| [docs/SYSTEM1_FAST_ROUTER_DESIGN.md](docs/SYSTEM1_FAST_ROUTER_DESIGN.md)     | System 1 Fast Router(Laya) 설계·단계별 도입 계획                          |
 | [docs/DOCKER_GUIDE.md](docs/DOCKER_GUIDE.md)                                 | Docker 실행(`run_robo_claw_docker.sh`) 및 이미지 빌드(`task docker-*`)    |
 | [docs/BUILD_TROUBLESHOOTING.md](docs/BUILD_TROUBLESHOOTING.md)               | 빌드/설치/실행 오류 해결                                                  |
 | [docs/STRETCH3_TEST_GUIDE.md](docs/STRETCH3_TEST_GUIDE.md)                   | Stretch3 실기 매니퓰레이션 테스트 절차                                    |
 | [docs/DUAL_CAMERA_GRASP.md](docs/DUAL_CAMERA_GRASP.md)                       | 헤드 카메라 병용 파지(서보 + ArUco 차분 보정) 설계·튜닝                   |
 | [docs/HEAD_CAMERA_UPRIGHT_ROTATION.md](docs/HEAD_CAMERA_UPRIGHT_ROTATION.md) | 헤드 카메라 세로 마운트 회전 보정                                         |
 | [docs/CLOiD_GUIDE.md](docs/CLOiD_GUIDE.md)                                   | CLOi 플랫폼 서비스·프로필·EtherCAT 상태 점검 가이드                       |
+| [docs/CLOiD_OLLAMA_GUIDE.md](docs/CLOiD_OLLAMA_GUIDE.md)                       | CLOiD 로컬 Ollama API 서버 구동·RoboClaw 연동·디스크 관리                 |
 | [docs/PROMPT_TOKEN_COUNT.md](docs/PROMPT_TOKEN_COUNT.md)                     | 프롬프트 토큰 수 측정(`count_prompt_tokens.py`)·`num_ctx` 산정            |
 | [docs/AI_CONFIG_VIEWER.md](docs/AI_CONFIG_VIEWER.md)                         | AI Config 활성 설정의 LLM·임베딩 하이퍼파라미터 조회(`show_ai_config.py`) |
-| [docs/RESET_ROBOT_STATE.md](docs/RESET_ROBOT_STATE.md)                       | 호스트 SSH 로봇 상태 초기화(`reset_robot_state.sh`)                       |
-| [docs/RESET_ROBOT_STATE_SERVER_DB.md](docs/RESET_ROBOT_STATE_SERVER_DB.md)   | 로봇 상태 + 벡터 DB 완전 초기화(`reset_robot_state_server_db.sh`)         |
-| [docs/SYSTEM1_LAYA_REQUEST_FLOW_ANALYSIS.md](docs/SYSTEM1_LAYA_REQUEST_FLOW_ANALYSIS.md) | 사용자 요청이 규칙·Laya 사전 라우터와 System 2를 거치는 처리 흐름 |
+| [docs/RESET_ROBOT_STATE.md](docs/RESET_ROBOT_STATE.md)                       | 로봇 상태 초기화(`reset_robot_state.sh`·`reset_robot_state_server_db.sh`·`reset_memory.sh`) |
 | [CHANGE_LOG.md](CHANGE_LOG.md)                                               | 전체 변경 이력 — RAG 위치 지식 개선(P1~P5) 상세는 부록                    |
 | [former/FORMER_GUIDE.md](former/FORMER_GUIDE.md)                             | Former 로봇 구동(SLAM/Nav2) 및 에이전트 연동                              |
 | [cloid/motion_list/MOTION_CATALOG.md](cloid/motion_list/MOTION_CATALOG.md)    | CLOi 모션 카탈로그(83개): 카테고리·id·선행 모션                            |

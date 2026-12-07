@@ -32,7 +32,7 @@ User ── Channel Gateway ── robo_claw_agent (Planner) ──┬── LLM
 
 ## 2. Skill Manager
 
-robo-claw 소스의 스킬 정의(전체 스킬 106개, 공개 범위는 `SKILLS.md` 참조)를 기준으로 그림의 6개 박스에 나눈 주요 스킬입니다.
+robo-claw 소스의 스킬 정의(전체 스킬 104개, 공개 범위는 `SKILLS.md` 참조)를 기준으로 그림의 6개 박스에 나눈 주요 스킬입니다.
 
 | 박스 | 주요 스킬 |
 |---|---|

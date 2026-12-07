@@ -1,6 +1,6 @@
 """System 1 모델(Laya / Jev) 기반 사전 라우터와 라우터 선택 로직.
 
-설계: ``docs/SYSTEM1_FAST_ROUTER_DESIGN.md``
+설계와 요청 흐름: ``docs/SYSTEM1_FAST_ROUTER.md`` (10장 구현 구조와 요청 흐름)
 
 * ``SYSTEM1_ROUTER=rule`` (기본): 기존 RuleRouter 만 판단한다.
 * ``SYSTEM1_ROUTER=laya``: SystemOneRouter 만 판단한다(**배타**). Laya 장애(timeout /
