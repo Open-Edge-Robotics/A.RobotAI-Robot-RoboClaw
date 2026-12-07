@@ -49,14 +49,18 @@
         <section class="card h-100">
           <div class="card-header d-flex justify-content-between align-items-baseline gap-2 flex-wrap">
             <h2 class="h6 mb-0 text-primary-emphasis">지도 / 현재 위치</h2>
-            <span id="map-status" class="small text-body-secondary">지도 대기 중…</span>
+            <span class="d-flex align-items-baseline gap-2">
+              <span id="robot-mode" class="small rc-robot-mode" title="위치추정 방식">위치추정 확인 중</span>
+              <span id="map-status" class="small text-body-secondary">지도 대기 중…</span>
+            </span>
           </div>
           <div class="card-body">
             <div class="rc-map-wrap">
-              <canvas id="map-canvas" height="480"></canvas>
+              <canvas id="map-canvas" height="480" tabindex="0" aria-label="지도: 목표 지점을 선택하고 방향키로 한 칸씩 옮길 수 있습니다"></canvas>
             </div>
             <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
               <button id="pose-mode" class="btn btn-outline-success btn-sm" type="button">초기 위치 설정</button>
+              <button id="goal-mode" class="btn btn-outline-primary btn-sm" type="button" aria-pressed="false">목표 선택</button>
               <button id="map-refresh" class="btn btn-outline-secondary btn-sm" type="button">지도 새로 고침</button>
               <div class="rc-pose-kv ms-md-2">
                 <span><b>위치</b> <span id="pose-xy">–</span></span>
@@ -64,10 +68,49 @@
                 <span><b>지도</b> <span id="map-info">–</span></span>
               </div>
             </div>
+            <div id="localization-panel" class="rc-localization-panel mt-2" role="group" aria-label="CLOiD 지도 선택 및 위치추정 시작">
+              <div class="d-flex flex-wrap align-items-center gap-2">
+                <label class="form-label small mb-0" for="map-select">지도</label>
+                <select id="map-select" class="form-select form-select-sm rc-map-select" aria-describedby="localization-help" disabled>
+                  <option value="">지도 대기 중…</option>
+                </select>
+                <div class="form-check form-check-inline m-0 rc-map-seed-check">
+                  <input id="map-seed" class="form-check-input" type="checkbox" aria-describedby="localization-help">
+                  <label class="form-check-label small" for="map-seed">현재 위치로 초기 위치 설정</label>
+                </div>
+                <button id="map-apply" class="btn btn-primary btn-sm rc-map-apply" type="button" disabled aria-describedby="localization-help">지도 적용 / 위치추정 시작</button>
+              </div>
+              <div class="mt-1">
+                <span id="localization-status" class="small text-body-secondary" role="status" aria-live="polite">위치추정 상태를 기다리는 중입니다…</span>
+              </div>
+              <div id="localization-result" class="small mt-1" aria-live="polite"></div>
+              <span id="localization-help" class="small text-body-secondary"></span>
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2 mt-2 rc-goal-bar">
+              <button id="goal-clear" class="btn btn-outline-secondary btn-sm" type="button" disabled>선택 취소</button>
+              <button id="goal-send" class="btn btn-primary rc-goal-send" type="button" disabled>이동 메시지 보내기</button>
+              <span class="small text-body-secondary">목표는 지도 클릭으로 선택하고, 전송 버튼으로만 로봇에 요청합니다.</span>
+            </div>
+            <div class="rc-goal-preview mt-2">
+              <div class="rc-goal-kv small">
+                <span>좌표 <b id="goal-coords">–</b></span>
+                <span>프레임 <b id="goal-frame">–</b></span>
+                <span>로봇 <b id="goal-robot">–</b></span>
+              </div>
+              <pre id="goal-preview" class="rc-goal-message" aria-readonly="true" aria-label="전송할 표준 목표 메시지">지도에서 목표 지점을 선택하세요.</pre>
+            </div>
+            <div class="progress rc-goal-progress mt-2" id="goal-progress-wrap" role="progressbar" aria-label="목표 요청 진행률" hidden>
+              <div id="goal-progress" class="progress-bar" style="width: 0%"></div>
+            </div>
+            <div id="goal-status" class="small mt-2 text-body-secondary" role="status" aria-live="polite">목표를 선택하지 않았습니다.</div>
+            <div id="map-result" class="small mt-2" aria-live="polite"></div>
+            <span id="goal-marker-swatch" class="rc-goal-swatch" aria-hidden="true"></span>
+            <span id="goal-marker-pending-swatch" class="rc-goal-swatch rc-goal-swatch-pending" aria-hidden="true"></span>
             <p class="small text-body-secondary mb-0 mt-2">
               초기 위치 설정을 누른 뒤 지도에서 위치를 클릭하고, 누른 채로 끌어 방향을 지정합니다.
+              목표 선택 모드에서는 클릭 또는 방향키(한 칸)로 목표를 지정하고 Esc 로 취소합니다.
+              <b>202 응답은 요청 접수일 뿐 도착 확인이 아닙니다.</b> 도착 여부는 에이전트 상태로만 표시합니다.
             </p>
-            <div id="map-result" class="small mt-2" aria-live="polite"></div>
           </div>
         </section>
       </div>
@@ -340,8 +383,14 @@
   </main>
 
   <script src="/assets/map_geometry.js"></script>
+  <script src="/assets/goal_picker.js"></script>
   <script src="/assets/logs.js"></script>
   <script src="/assets/cooperation.js"></script>
+  <script src="/assets/render_utils.js"></script>
+  <script src="/assets/snapshot_view.js"></script>
+  <script src="/assets/chat_view.js"></script>
+  <script src="/assets/scenario_view.js"></script>
+  <script src="/assets/localization.js"></script>
   <script src="/assets/app.js"></script>
 </body>
 </html>

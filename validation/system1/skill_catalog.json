@@ -13,8 +13,7 @@
     "file": "작업 공간의 파일 목록·읽기·쓰기·수정·삭제, 이미지 파일 분석, 스크립트 실행",
     "autonomous": "스스로 판단하는 자율 행동, 조건 반응형 이동·작업과 그 중단",
     "motion": "CLOi 로봇에 등록된 제스처·모션 목록 조회와 실행·정지",
-    "safety": "비상 정지와 비상 정지 해제",
-    "butler": "Butler 로봇 전용 스크립트 목록 조회와 실행"
+    "safety": "비상 정지와 비상 정지 해제"
   },
   "skills": [
     {
@@ -398,9 +397,10 @@
         "peer_name",
         "instruction",
         "timeout_sec",
-        "max_retries"
+        "max_retries",
+        "total_budget_sec"
       ],
-      "description": "복합 명령(instruction)을 단계별 서브태스크로 분해해 동료 로봇에게 순차 전달합니다. 지시 로봇(자신)이 LLM으로 명령을 분해하고, 각 단계를 동료에게 단순 명령으로 전달합니다. 동료의 SLM으로도 단순 명령은 처리 가능하도록 설계되었습니다. 파라미터: peer_name(필수), instruction(복합 명령, 필수), timeout_sec(선택, 각 단계 대기 시간), max_retries(선택, 단계 실패 시 재시도, 기본 1)",
+      "description": "복합 명령(instruction)을 단계별 서브태스크로 분해해 동료 로봇에게 순차 전달합니다. 지시 로봇(자신)이 LLM으로 명령을 분해하고, 각 단계를 동료에게 단순 명령으로 전달합니다. 동료의 SLM으로도 단순 명령은 처리 가능하도록 설계되었습니다. 파라미터: peer_name(필수), instruction(복합 명령, 필수), timeout_sec(선택, 각 단계 대기 시간, 최대 300초), max_retries(선택, 단계 실패 시 재시도, 0~2, 기본 1), total_budget_sec(선택, 전체 단계 시간 예산, 1~1800초, 기본 600)",
       "source": "src/robo_claw_agent/robo_claw_agent/skills/cooperate_skill.py"
     },
     {
@@ -773,17 +773,6 @@
       "properties": [],
       "description": "로봇의 현재 위치(또는 지정한 x, y 좌표)가 기억된 어떤 장소에 해당하는지 이름으로 알려줍니다. 저장된 명명 위치(거실·키친·충전대 등) 중 가장 가까운 곳을 반환합니다. '여기가 어디야', '현재 위치 이름이 뭐야', '이 좌표는 어디야'류 질문에 사용하세요. 주변 사물을 보고 추정하는 analyze_scene과 달리, 기억된 좌표와 비교해 정확한 장소명을 판별합니다. 파라미터: x(float, 선택), y(float, 선택 — 미지정 시 현재 위치), radius_m(float, 선택, 기본 2.0).",
       "source": "src/robo_claw_agent/robo_claw_agent/skills/system_skill/rag.py"
-    },
-    {
-      "name": "list_butler_scripts",
-      "category": "butler",
-      "module": "butler_skill",
-      "risk_level": "action",
-      "internal": false,
-      "required": [],
-      "properties": [],
-      "description": "실행 가능한 Butler 로봇 전용 스크립트 목록을 조회합니다.",
-      "source": "src/robo_claw_agent/robo_claw_agent/skills/butler_skill.py"
     },
     {
       "name": "list_cloid_motions",
@@ -1322,21 +1311,6 @@
       ],
       "description": "현재 바라보는 방향을 기준으로 지정한 상대 각도 `angle_deg`(도)만큼 제자리 회전합니다. '90도 돌아', '왼쪽으로 45도 회전'처럼 상대 회전량이 명확할 때만 사용하세요. 북쪽/남쪽/동쪽/서쪽, yaw 180도, 특정 좌표/장소를 바라보라는 절대 방향 정렬 요청에는 `face_direction`을 사용하세요.",
       "source": "src/robo_claw_agent/robo_claw_agent/skills/navigation_skill/rotate.py"
-    },
-    {
-      "name": "run_butler_script",
-      "category": "butler",
-      "module": "butler_skill",
-      "risk_level": "dangerous",
-      "internal": false,
-      "required": [
-        "script_name"
-      ],
-      "properties": [
-        "script_name"
-      ],
-      "description": "지정된 Butler 로봇 쉘 스크립트를 실행합니다. script_name 파라미터가 필요하며, 보안을 위해 지정된 폴더 내부의 파일만 실행 가능합니다.",
-      "source": "src/robo_claw_agent/robo_claw_agent/skills/butler_skill.py"
     },
     {
       "name": "run_script",

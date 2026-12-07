@@ -70,7 +70,7 @@ RC_HTTP_CONTROL_TOKEN=<제어 토큰>
 ```
 
 `dashboard.host`/`dashboard.port`만 지정하고 `dashboard.enabled`를 켜지 않으면 노드가 기동하지
-않으므로 9190 같은 포트에 아무 응답이 없습니다.
+않으므로 기본 포트 9090에 아무 응답이 없습니다.
 
 `ros2 launch`로 직접 실행할 때는 다음 한 줄이면 됩니다.
 
@@ -117,6 +117,11 @@ sudo ufw status | grep 9090   # ufw 사용 시
 | 연결 자체가 거부됨 | 호스트 방화벽 또는 다른 네트워크 | `ufw`, VLAN, 로봇 IP를 확인합니다 |
 | `dashboard_host`를 바꿨는데 그대로 | `use_dashboard`가 꺼져 있거나 다른 launch 인자를 사용 | 기동 로그의 `listening on` 줄을 확인합니다 |
 | 지도가 표시되지 않음 | 로봇 지도 토픽이 `map_topic` 목록에 없음(예: CLOiD `/lio/grid_map`) | `/api/map`의 `available`/`topic`과 기동 로그의 `map topics=` 줄을 확인합니다 |
+| 지도 목록이 비어 있음 | `localization_map_names_json`·`localization_map_dir` 미설정 또는 마운트 없음 | `/api/localization`의 `maps`/`map_root`와 기동 로그의 `localization ... maps=0(none)` 줄을 확인합니다 |
+| `지도 적용` 버튼이 비활성 | `lio_fr_system_msgs` 미설치, `/switch_mode` 서비스 없음, 이미 진행 중 | `/api/localization`의 `control.available`/`control.reason`을 확인합니다 |
+| 초기 위치 설정이 거부됨 | 로봇이 매핑(SLAM) 모드이거나 지도 목표 이동 중 | `/lio_node/status`가 `mapping`이면 먼저 지도를 적용해 위치추정 모드로 전환합니다 |
+| CLOiD 에서 초기 위치가 409로 거부됨 | 대시보드가 현재 적용된 지도를 모름(재시작 후 등) | 지도 카드에서 `지도 적용 / 위치추정 시작`을 먼저 실행한 뒤 초기 위치를 설정합니다 |
+| 초기 위치 접수 후 위치추정이 `ready`로 안 돌아옴 | 적용된 지도가 실제 LIO 지도와 다르거나 재위치추정이 실패 | 지도 카드의 상태와 `/rosout` 로그(예: `relocalizeFromGuess`)를 확인하고 지도를 다시 적용합니다 |
 
 `http_allowed_cidrs_json`에 작은따옴표(`['192.168.0.0/24']`)를 쓰면 JSON이 아니므로 해석에
 실패합니다. 이때 대시보드는 전체 허용으로 열리지 않고 기본 루프백 제한을 적용하고 오류 로그를
@@ -129,17 +134,19 @@ sudo ufw status | grep 9090   # ufw 사용 시
 | `/`           | `GET`  | 공개(static)            | 대시보드 HTML                                 |
 | `/assets/*`   | `GET`  | 공개(static)            | JS/CSS 정적 리소스                            |
 | `/health`     | `GET`  | 공개                    | 노드 상태 확인                                |
-| `/api/status` | `GET`  | auth 활성 시 readonly 이상 | 취합된 상태 스냅샷 (JSON, 지도 메타·현재 위치 포함) |
-| `/api/map`    | `GET`  | auth 활성 시 readonly 이상 | 최신 OccupancyGrid 셀 데이터(base64)          |
+| `/api/status` | `GET`  | auth 활성 시 readonly 이상 | 상태·지도 메타·현재 위치·지도 이동 요청 진행 스냅샷 |
+| `/api/map`    | `GET`  | auth 활성 시 readonly 이상 | OccupancyGrid 셀 데이터(base64)와 지도 형상 식별자 |
 | `/api/config` | `GET`  | auth 활성 시 readonly 이상 | 실행 중인 노드 파라미터(시크릿 마스킹)         |
 | `/api/logs`   | `GET`  | auth 활성 시 readonly 이상 | 최근 `/rosout` 로그(레벨·검색어·줄 수 조건)    |
 | `/api/logs/export` | `GET` | auth 활성 시 readonly 이상 | 로그를 `.log`(text) 또는 `.jsonl` 본문으로 반환 |
 | `/api/cooperation` | `GET` | auth 활성 시 readonly 이상 | 마지막 상태 응답에 캐시한 협동 이벤트·작업 조회 |
 | `/api/cooperation/export` | `GET` | auth 활성 시 readonly 이상 | 캐시된 최근 협동 이벤트를 JSONL로 내보내기 |
-| `/api/chat`   | `POST` | control                 | 자연어 메시지를 에이전트에 전달 (`ExecuteTask`) |
-| `/api/initial_pose` | `POST` | control           | AMCL 초기 위치 설정 (`/initialpose` 발행)     |
+| `/api/chat`   | `POST` | control                 | 자연어 메시지 전달, 지도 이동 메시지는 비동기 접수 |
+| `/api/initial_pose` | `POST` | control           | 초기 위치 설정: AMCL 은 `/initialpose` 발행(200), CLOiD LIO 는 `/switch_mode` 시드(202) |
+| `/api/localization` | `GET` | auth 활성 시 readonly 이상 | LIO 위치추정 상태·지도 목록·제어 가능 여부 |
+| `/api/localization/switch` | `POST` | control | 저장된 지도 적용/위치추정 시작(`/switch_mode`), 202 접수 |
 | `/api/scenarios` | `GET` | auth 활성 시 readonly 이상 | 활성 테스트 시나리오 조회 (`?refresh=1` 동기화) |
-| `/api/scenarios/sync` | `POST` | auth 활성 시 readonly 이상 | 웹에서 입력한 AI Config 서버 설정으로 시나리오 동기화 (디바이스 토큰은 JSON 본문) |
+| `/api/scenarios/sync` | `POST` | control | 웹에서 입력한 AI Config 서버 설정으로 시나리오 동기화 (디바이스 토큰은 JSON 본문). 대시보드가 사용자 입력 호스트로 직접 요청하므로 control 권한이 필요합니다 |
 | `/api/scenarios/run` | `POST` | control | 테스트 시나리오 비동기 실행 |
 | `/api/scenarios/cancel` | `POST` | control | 실행 중인 시나리오 중단 |
 | `/api/scenarios/status` | `GET` | auth 활성 시 readonly 이상 | 시나리오 실행 진행률 및 스텝별 결과 조회 |
@@ -161,6 +168,7 @@ sudo ufw status | grep 9090   # ufw 사용 시
 | `http_blocked_skills_json` | `["delete_file","emergency_stop",...]` | 차단 위험 스킬                        |
 | `config_environment`       | `""`                            | 시나리오 대상 환경 기본값 (`RC_ENVIRONMENT`). 비우면 웹 UI 입력값을 사용 |
 | `config_server_url`        | `""`                            | AI Config Server 주소 기본값. 비우면 웹 UI 입력값을 사용 |
+| `config_server_allowlist`  | `""`                            | 웹 UI 에서 입력 가능한 AI Config 서버 호스트 허용 목록(쉼표 구분 `host[:port]`). 비우면 `config_server_url` 의 호스트만 허용 |
 | `config_device_token`      | `""`                            | AI Config Server 인증 디바이스 토큰 기본값 |
 | `scenario_file`            | `""`                            | 로컬 커스텀 시나리오 JSON 파일 경로           |
 | `robot_config`             | `""`                            | 대상 로봇 설정 이름                           |
@@ -176,7 +184,14 @@ sudo ufw status | grep 9090   # ufw 사용 시
 | `peers_service`     | `/robo_claw_messenger_client_node/list_peers` | 동료 로봇 목록 서비스(에이전트 경로로 자동 폴백) |
 | `map_frame`         | `map`         | 지도/위치 기준 프레임                              |
 | `base_frame`        | `base_link`   | 로봇 기준 프레임 (map→base TF)                     |
-| `initialpose_topic` | `/initialpose`| 초기 위치 발행 토픽                                |
+| `initialpose_topic` | `/initialpose`| 초기 위치 발행 토픽(AMCL 경로)                    |
+| `initial_pose_mode` | `auto` | 초기 위치 적용 경로. `auto`(=`robot_config` 로 판단) / `amcl` / `lio` |
+| `lio_status_topic`  | `/lio_node/status` | LIO 상태 토픽(`std_msgs/String`). 빈 값이면 상태 표시/모드 판정을 끕니다 |
+| `switch_mode_service` | `/switch_mode` | LIO 모드/지도 전환 서비스(`lio_fr_system_msgs/srv/SwitchMode`) |
+| `localization_map_dir` | `/ws/maps` | 저장된 지도 디렉터리(LIO 컨테이너 기준 경로). 읽을 수 있으면 하위 디렉터리를 지도 목록으로 사용 |
+| `localization_map_names_json` | `[]` | 지도 목록 allowlist(JSON 배열). 지정하면 이 목록만 허용하고 디렉터리를 읽지 않습니다 |
+| `switch_mode_timeout_sec` | `200.0` | `/switch_mode` 응답 대기 상한(초) |
+| `initialpose_covariance` | `0.05` | AMCL `/initialpose` 공분산(대각 x/y/yaw). CLOiD 는 이 값을 쓰지 않습니다 |
 | `config_query_timeout_sec` | `2.0`  | 실행 설정 조회 타임아웃(초)                        |
 | `param_default_files`      | `agent.yaml` | 기본값 판정에 쓸 파라미터 YAML(쉼표 구분)     |
 | `contract_file`            | `""`   | 계약 기본값 JSON 경로(비우면 자동 탐색)             |
@@ -193,8 +208,17 @@ sudo ufw status | grep 9090   # ufw 사용 시
 - `web/assets/vendor/bootstrap.min.css` · `bootstrap.LICENSE` (MIT, 5.3.8)
 - `web/assets/map_geometry.js`: 월드(m)↔캔버스(px) 좌표 변환(순수 함수, `node`로 회귀 테스트)
 - `web/assets/logs.js`: 로그 패널(레벨 색상·시각·파일명·쿼리 생성 순수 함수 + 패널 배선, `node`로 회귀 테스트)
+- `web/assets/localization.js`: CLOiD 지도 선택/위치추정 패널(상태·제어 문구, 전환 본문 생성 순수 함수 + 패널 배선, `node`로 회귀 테스트)
 - `web/assets/style.css`: Bootstrap 위에 얹는 최소 오버라이드(지도 캔버스, 설정 표 등)
-- `web/assets/app.js`: 외부 JS 의존성 없음(바닐라). Bootstrap JS 번들은 쓰지 않습니다.
+- `web/assets/render_utils.js`: 화면 표시 공용 순수 함수(`escapeHtml`, `formatConfigValue`)
+- `web/assets/snapshot_view.js`: 상태 배지·배터리·센서/피어 chip 포맷(순수 함수, `node`로 회귀 테스트)
+- `web/assets/scenario_view.js`: 시나리오 표 행/배너/진행률/스텝 셀 렌더(순수 함수, 이스케이프 적용, `node`로 회귀 테스트)
+- `web/assets/app.js`: DOM 배선과 패널 상태. 외부 JS 의존성 없음(바닐라), Bootstrap JS 번들은 쓰지 않습니다.
+  표시 모듈을 먼저 로드한 뒤 마지막에 로드합니다(`web/index.html` 순서).
+
+시나리오 실행기(`application/`)는 책임별로 나뉩니다. `scenario_config`(설정 검증·정규화) ·
+`scenario_remote`(원격 조회·캐시) · `scenario_steps`(step 핸들러) · `scenario_runner`(실행 세션
+상태·스레드·보고서). 기존 import 경로는 `scenario_runner` 가 공개 이름을 재노출해 유지합니다.
 
 레이아웃은 상단 고정 헤더(로봇/에이전트 ID, 상태 배지, 연결 상태, 갱신 시각)와 2단 본문으로
 구성됩니다. 넓은 화면에서는 지도(8/12)와 상태 카드(4/12)가 나란히 놓이고, 980 px 이하에서는
@@ -210,8 +234,9 @@ sudo ufw status | grep 9090   # ufw 사용 시
 
 ## 협동 관측과 데모 화면
 
-협동 관측 패널은 `autonomous_cooperate`가 주고받는 메시지와 로컬 작업 실행을
-방향 화살표, 로봇 카드, 타임라인, 작업 상태로 표시합니다. 기존 `/api/status`의
+협동 관측 패널은 `autonomous_cooperate`의 대화뿐 아니라 `tidy_home`의 단발 정리와
+`cleanup_demo`의 정리 시연 진행도 방향 화살표, 로봇 카드, 타임라인, 작업 상태로
+표시합니다. 기존 `/api/status`의
 `state.cooperation`을 재사용하므로 협동 패널 전용 주기 요청은 추가하지 않습니다.
 일반 `/rosout` 로그 문자열을 파싱하지 않고 에이전트의 구조화된 이벤트를 사용합니다.
 
@@ -223,6 +248,33 @@ sudo ufw status | grep 9090   # ufw 사용 시
 | 상대 결과 보고 | 원래 송신 메시지와 연결된 상대의 보고입니다. 물리적 결과를 별도 검증한 것은 아닙니다 |
 | 로컬 협동 종료 | 로컬 대화 루프의 종료입니다. 상대 작업 취소나 실행 중 스킬의 정지를 보장하지 않습니다 |
 
+### 단발 정리와 정리 시연
+
+`거실 정리해줘`처럼 방 하나를 정리하는 요청은 일반적으로
+`tidy_home(scope="room", target_location="거실")`로 처리합니다. 지속 대화를 시작하는
+`autonomous_cooperate`와 다른 실행 경로이지만 같은 관측 패널에 기록합니다.
+`RC_CLEANUP_RUN_LOG_PATH` 설정이나 자율협동 시작 명령은 필요하지 않습니다.
+
+| 상태 | 의미 |
+| --- | --- |
+| 이동·관찰·위임 준비 | 요청 로봇이 해당 단계에 들어갔음을 표시합니다 |
+| 동료 응답 대기 | 위임 호출의 결과를 기다립니다. 상대 실행 결과는 아직 확인하지 못했습니다 |
+| 결과 미확인 | 응답이 없거나 구조화된 시연 상태를 확인하지 못했습니다. 종료된 호출을 대기 중으로 표시하지 않습니다 |
+| 시연 모션 요청 수락 | 시연 요청이 수락됐습니다. 물체 정리와 모션 완료는 확인하지 않습니다 |
+| 정리 중단 요청 | 로컬 작업 중단 경로를 관측합니다. 하드웨어 정지 확인과 구분합니다 |
+| Maestro 보고 | 동료 작업을 관제에 보고했습니다. 동료 실행 완료를 의미하지 않습니다 |
+
+예를 들어 former0047의 대시보드는 거실 확인·이동·관찰·cloid01 선택·위임 대기와
+반환 결과를 표시합니다. cloid01의 대시보드는 자기 장소 확인·재관찰·허용된 모션
+요청 단계를 표시합니다. 상대 로봇의 내부 중간 상태를 요청 로봇 화면에 자동 집계하는
+기능은 아니며, 각 화면은 해당 로봇이 직접 관측한 정보만 표시합니다.
+
+관측 작업은 실행별로 분리합니다. 단발 정리 시작·종료가 이미 진행 중인 자율협동의
+세션·목표·활성 상태를 변경하지 않습니다. 두 로봇에 변경된 agent와 dashboard를
+반영하고 프로세스를 재시작해야 새 계측이 적용됩니다. 구조화된 피어 응답 전달을 위한
+`CallPeerRobot` 서비스 변경도 함께 반영해야 하므로 메시지·agent·channel·dashboard를
+같은 소스 버전으로 재빌드합니다.
+
 ### 사용 방법
 
 1. 협동 로봇의 `robo_claw_msgs`, agent, channel을 함께 재빌드하고 대시보드를 실행합니다.
@@ -231,7 +283,9 @@ sudo ufw status | grep 9090   # ufw 사용 시
 4. 전체 화면 버튼으로 데모 화면을 확대합니다. 이 버튼은 로봇을 제어하지 않습니다.
 5. JSONL 내보내기 버튼으로 서버에 캐시된 최근 이벤트를 저장합니다.
 
-`MAESTRO_ENABLED=true`는 협동 비활성 상태로 표시합니다. 구버전 에이전트·미수신·조회
+`MAESTRO_ENABLED=true`에서는 직접 협동을 비활성 상태로 표시하되, 허용된 로컬
+정리·시연 관측은 계속 표시합니다. 이것이 직접 peer 실행 권한을 활성화하지는 않습니다.
+구버전 에이전트·미수신·조회
 오류·관측 지연·기록 유실·저장 오류도 정상 상태와 구분합니다. 외부 인터넷이나 CDN은
 필요하지 않습니다. 키보드 조작과 애니메이션 축소 설정을 지원합니다.
 
@@ -354,7 +408,7 @@ curl -s -H "X-RoboClaw-Token: $RC_HTTP_READONLY_TOKEN" \
 대시보드는 `map_topic`으로 받은 OccupancyGrid와 `map_frame`→`base_frame` TF를 사용해 지도와 로봇
 위치를 같은 화면에 표시합니다. `/api/status`의 `localization`에는 위치(`pose`)와 지도 메타(`map`)만
 담고, 셀 데이터는 `/api/map`으로 분리해 전송합니다. 지도는 `stamp_ns`가 바뀔 때만 다시 받으므로
-2초 폴링 부하가 지도 크기에 비례해 커지지 않습니다.
+3초 폴링 부하가 지도 크기에 비례해 커지지 않습니다.
 
 ```bash
 # 현재 위치 스냅샷
@@ -387,8 +441,11 @@ ros2 topic info -v /lio/grid_map   # Durability: TRANSIENT_LOCAL 확인
 
 ## 초기 위치 설정
 
-`/api/initial_pose`는 AMCL 초기 위치(`/initialpose`, `PoseWithCovarianceStamped`)를 발행합니다.
+`/api/initial_pose`는 초기 위치를 설정합니다. 로봇 종류에 따라 적용 경로와 응답이 다릅니다.
 `control` 권한이 필요합니다.
+
+- AMCL 로봇: `/initialpose`(`PoseWithCovarianceStamped`)를 발행하고 200을 돌려줍니다.
+- CLOiD(LIO): `/switch_mode`(현재 지도 + 시드)를 호출하고 **202 접수**를 돌려줍니다.
 
 ```bash
 curl -X POST http://127.0.0.1:9090/api/initial_pose \
@@ -404,13 +461,166 @@ curl -X POST http://127.0.0.1:9090/api/initial_pose \
 
 - `x`, `y`는 유한한 수여야 하고 절대값 1000 m를 넘을 수 없습니다(`yaw` 생략 시 0).
 - 지도를 수신한 상태여야 하며, 좌표는 지도 경계 + 여유 1 m 안에 있어야 합니다.
-- 공분산은 `robo_claw_agent`의 `set_initial_pose` 스킬과 같은 값(0.05)을 사용합니다.
-- `/initialpose` 구독자가 없으면 최대 1초 기다린 뒤 그대로 발행합니다(AMCL 미기동 시 위치가
-  반영되지 않을 수 있음).
+- AMCL 로봇은 공분산 `initialpose_covariance`(기본 0.05)를 실어 `/initialpose`를 발행하고,
+  구독자가 없으면 최대 1초 기다린 뒤 그대로 발행합니다(AMCL 미기동 시 위치가 반영되지
+  않을 수 있음). LIO 로봇은 `/switch_mode` 시드 경로를 쓰므로 공분산을 쓰지 않습니다.
 
 초기 위치는 로봇을 직접 움직이지 않지만, AMCL 파티클을 재배치하므로 잘못된 값은 이후 주행을
 잘못된 곳으로 유도합니다. 원격 노출 시 `http_control_token`을 반드시 설정하고, 주행 중에는
 초기 위치를 함부로 바꾸지 않습니다.
+
+CLOiD(LIO)에서는 AMCL 대신 `lio_node`가 초기 위치를 재위치추정 시드로 씁니다. 다만 실기
+(2026-11-19, cloid2)에서 확인한 **`/initialpose` 토픽 경로는 동작하지 않습니다**. 토픽을 받은
+`lio_node`가 `/lio_node/status`를 `relocalizing_pose`로 바꾸기만 하고 재위치추정을 완료하지
+않아, 이후 `ready`로 돌아오지 않고 위치도 바뀌지 않습니다(같은 시드를 다시 보내도 같음).
+
+그래서 대시보드는 초기 위치 적용 경로를 **로봇 설정으로 정합니다**(`initial_pose_mode`).
+토픽/서비스 이름의 존재 여부로 추론하지 않습니다. AMCL 로봇도 대시보드 기본 파라미터에
+`/lio_node/status` 이름이 들어 있어 존재 여부만 보면 LIO 로 오인하기 때문입니다.
+
+| `initial_pose_mode` | 동작 | 사용 예 |
+| --- | --- | --- |
+| `auto`(기본) | `robot_config` 프로필로 결정. `cloid` → `lio`, 그 외(former·stretch 등) → `amcl` | 대부분의 배포 |
+| `amcl` | `/initialpose` 발행(200) | AMCL 로봇, LIO 가 아닌 2D 위치추정 |
+| `lio` | `/switch_mode` 시드(202) | CLOiD |
+
+LIO 경로의 계약은 다음과 같습니다.
+
+- `/initialpose`를 발행하지 않고, **현재 적용된 지도 + 시드 좌표**로 `/switch_mode`
+  (`set_initial_pose: true`)를 호출합니다. 실기에서 이 경로는 즉시 재위치추정을 수행합니다.
+- 응답은 **202 접수**이며, 완료는 `GET /api/localization`의 `status`
+  (`loading_map`→`relocalizing_pose`→`ready`)로 확인합니다. 시드는 힌트이므로 LIO가
+  스캔 정합으로 좌표를 보정할 수 있습니다(요청 좌표가 그대로 확정되지 않을 수 있음).
+- 적용된 지도를 알 수 없으면(대시보드 재시작 후 등) 발행하지 않고 409로 거부합니다.
+  지도 카드에서 `지도 적용 / 위치추정 시작`을 먼저 실행하면 지도가 확정됩니다.
+- `/lio_node/status`가 `mapping`이면 두 경로 모두 발행 전에 거부합니다(조용히 무시되는 것을
+  막기 위해).
+- AMCL 로봇(예: former0047)은 지금처럼 `/initialpose`를 발행하고 200을 돌려줍니다. 이때
+  공분산은 `initialpose_covariance`(기본 0.05)를 쓰고, 구독자가 없으면 최대 1초 기다린 뒤
+  그대로 발행합니다.
+
+`robo_claw_agent`의 `set_initial_pose` 스킬은 아직 `/initialpose`만 발행하므로, CLOiD에서는
+같은 이유로 시드가 반영되지 않습니다(지도 카드의 지도 적용 경로를 사용).
+
+### 로봇별 화면 구분
+
+`GET /api/localization`은 `initial_pose_source`(`lio`|`amcl`)를 함께 돌려주고, 웹 UI는
+이 값으로 화면을 나눠 표시합니다.
+
+- 지도 카드 헤더의 **위치추정 방식 배지**: `CLOiD LIO 위치추정` 또는 `AMCL 위치추정`
+  (마우스를 올리면 초기 위치 적용 방식 설명이 나옴).
+- `amcl` 로봇에서는 **지도 목록·지도 적용 카드를 숨깁니다**(`/switch_mode` 자체가 없어
+  상태가 항상 "미수신"으로 보이던 카드).
+- 지도 클릭 초기 위치 확인 대화상자와 결과 문구도 다릅니다. AMCL 은 "초기 위치를 … 로
+  설정할까요?", LIO 는 "현재 지도 기준 초기 위치 시드를 … 로 보낼까요? 위치추정을 다시
+  시작합니다" 로 표시합니다.
+
+## CLOiD 지도 선택과 위치추정 시작
+
+CLOiD는 매핑(SLAM) 중에는 `/lio/grid_map`에 현재 매핑된 지도를 발행하고, 저장된 지도를
+적용해 위치추정을 시작하면(localization 모드) `lio_node`가 3D 맵을 읽고 `grid_map_node`가
+`/load_grid_map`으로 2D 그리드 맵을 다시 latch 합니다. 대시보드는 `map_topic`으로
+`/lio/grid_map`을 구독하므로 **맵이 교체되면 같은 화면에서 새 지도가 표시**됩니다.
+
+```bash
+# 1) 상태·지도 목록·제어 가능 여부
+curl -s http://127.0.0.1:9090/api/localization | jq '{available, status, maps, control}'
+
+# 2) 저장된 지도 적용 + 위치추정 시작(초기 위치 시드 포함)
+curl -X POST http://127.0.0.1:9090/api/localization/switch \
+  -H "X-RoboClaw-Token: $RC_HTTP_CONTROL_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"localization","map":"konjiam_L_107","set_initial_pose":true,"x":1.25,"y":-0.40,"yaw":1.57,"confirm":true}'
+```
+
+화면에서는 지도 카드의 지도 목록에서 맵을 고르고 `지도 적용 / 위치추정 시작`을 누릅니다.
+필요하면 `현재 위치로 초기 위치 설정`을 함께 체크합니다. 실행 전 확인 대화상자에서 승인해야
+전송됩니다.
+
+동작 계약은 다음과 같습니다.
+
+- `POST`는 **202 접수**이며 완료가 아닙니다. 진행 상황은 `GET /api/localization`의
+  `status`(`loading_map`→`relocalizing_pose`→`loading_grid_map`→`ready`)와 `last_switch`로
+  확인합니다.
+- `/switch_mode`는 3D 맵 로드가 끝나면 응답하므로 최대 `switch_mode_timeout_sec`(기본 200초)
+  동안 워커 스레드가 기다립니다. HTTP 응답은 즉시 돌아옵니다. 동시에 한 건만 허용합니다.
+- `set_initial_pose: false`로 보내면 LIO가 360° 회전 재위치추정(`relocalizing_gkr`)을 수행합니다.
+  이때 로봇이 실제로 회전하므로 주변 안전을 확인해야 합니다.
+- `mode: "mapping"`으로 매핑(SLAM) 모드로 되돌릴 수도 있습니다(맵 이름은 사용하지 않음).
+- 지도 이름은 설정된 allowlist(`localization_map_names_json` 또는 `localization_map_dir`의
+  하위 디렉터리)에 있는 값만 허용합니다. 경로 구분자·`..`·공백이 들어간 이름은 거부합니다.
+- `confirm: true` 없이는 접수하지 않습니다(로봇의 위치추정 모드를 바꾸는 요청이므로).
+- 지도 목표 이동이 진행 중이거나 결과를 확인하지 못한 상태(`lease` 보유)이면 409로 거부합니다.
+
+### 배포 전제
+
+CLOiD 실기에서 이 기능을 쓰려면 두 가지가 필요합니다.
+
+1. 지도 목록 소스: 대시보드 컨테이너에 지도 디렉터리를 마운트하거나(예: 호스트
+   `/home/cloi/data/maps` → 컨테이너 `/ws/maps`) `localization_map_names_json`에 허용할
+   지도 이름을 지정합니다. 마운트가 없으면 목록이 비어 기능이 비활성으로 표시됩니다.
+2. `lio_fr_system_msgs` 인터페이스: 저장소의 `src/lio_fr_system_msgs`(upstream
+   `lio-fr-system` 스키마와 **와이어 호환 서브셋**)를 같이 빌드해야 합니다. 없으면
+   `/api/localization`의 `control.reason`에 미설치 사유가 표시되고 전환 요청은 503으로
+   거부됩니다. 필드 구성이 upstream 과 달라지면 type hash 불일치로 서비스 연결이 거부됩니다.
+
+## 지도 목표 선택과 이동 메시지
+
+지도 목표 선택은 대시보드에서 Nav2나 스킬을 직접 호출하지 않습니다. 선택한 좌표를
+자연어 메시지와 검증용 컨텍스트로 만들어 기존 `/api/chat`→`ExecuteTask`→플래너
+경로로 전달합니다. 최종 이동은 기존 네비게이션 스킬과 주행 안전 정책을 사용합니다.
+
+### 사용 방법
+
+1. 현재 로봇·지도·위치 정보가 정상적으로 표시되는지 확인합니다.
+2. 이동 목표 선택 모드로 전환하고 지도 안의 빈 셀을 클릭합니다.
+3. 목표 마커와 좌표(m)·기준 프레임·이동 메시지 미리보기를 확인합니다.
+4. 이동 메시지 보내기 버튼으로 요청합니다. 클릭이나 드래그만으로는 이동하지 않습니다.
+5. 기존 상태 갱신을 통해 요청 접수·계획·이동·도착 또는 실패 상태를 확인합니다.
+
+초기 위치 설정과 목표 선택은 다른 모드이며 동시에 활성화되지 않습니다. 목표는
+현재 화면의 로봇에만 전달하며 동료 로봇에 좌표를 위임하지 않습니다. 1차 기능은 단일
+목표를 지원하고 도착 방향 지정이나 여러 목표 순회는 지원하지 않습니다.
+
+### 좌표와 지도 검증
+
+- 표시 지도와 에이전트 네비게이션 프레임이 같아야 합니다. 불일치나 프레임 정보
+  미수신을 좌표 추측이나 암묵적 변환으로 처리하지 않습니다.
+- 지도 원점 회전, 해상도, 캔버스 여백·화면 배율을 반영해 월드 좌표를 계산합니다.
+- 미수신·지도 밖·미확인·점유 셀과 비유한 좌표는 거부합니다. 1차 기능은 값이 0인
+  확인된 빈 셀만 선택 대상으로 허용합니다. 빈 셀이 경로 안전을 보장하지는 않습니다.
+- 최종 경로와 로봇 크기의 안전 검증은 기존 주행 안전 게이트와 Nav2 costmap에 맡깁니다.
+- 지도 형상·원점·프레임·토픽이 바뀌면 전송 전 선택을 다시 확인해야 합니다.
+  셀이나 타임스탬프 갱신만으로 좌표를 변경하지 않으며 최신 셀 상태를 다시 검사합니다.
+- 메시지와 컨텍스트는 같은 좌표를 사용합니다. 플래너가 좌표·프레임을 바꾸거나 다른
+  이동·조작을 선택하면 실행 전에 거부하며, 대시보드가 특정 스킬을 강제로 실행하지 않습니다.
+
+### 접수와 진행 상태
+
+일반 채팅은 기존 응답 형태를 유지합니다. 지도 이동 메시지는 `message`, `request_id`,
+`map_goal`을 전달하며 HTTP 202의 `request`로 접수 상태를 반환합니다. 이 성공은
+에이전트 수락이나 도착을 뜻하지 않습니다. `/api/status.navigation_request`로 같은
+요청의 상태를 확인하며 별도의 주기 폴링을 추가하지 않습니다.
+
+| 상태 | 의미 |
+| --- | --- |
+| `queued`, `planning` | 요청 접수·에이전트 계획 단계입니다 |
+| `running` | 해당 이동 작업을 실행하는 단계입니다 |
+| `reached` | 요청 목표와 연결된 네비게이션 결과로 도착을 확인합니다 |
+| `failed` | 검증·계획·실행에 실패했습니다. 원인을 함께 표시합니다 |
+| `cancel_requested` | 취소를 요청했으나 실제 중단 확인과 구분합니다 |
+| `cancelled` | 해당 작업의 취소 결과를 확인했습니다 |
+| `unknown` | 결과나 실제 중단 여부를 확인하지 못했습니다. 자동 재전송하지 않습니다 |
+
+같은 요청은 중복 실행하지 않으며 진행 중인 지도 목표가 있으면 새 목표를 보내지
+않습니다. 결과 미확인 상태에서도 무조건 재시도하지 않습니다. 네비게이션과 취소의
+결과는 요청별로 연결하고 다른 태스크의 goal을 임의로 취소하지 않습니다.
+지도 이동 요청의 실행 예산은 180초이며 전송·대기 타임아웃만으로 정지나 도착을
+보고하지 않습니다. 별도 비상정지 경로와 기존 주행 선행 안전 절차는 유지합니다.
+
+인증이 활성화된 환경에서는 `control` 권한이 필요합니다. `readonly` 권한으로
+목표를 전송할 수 없습니다. 관련 agent·dashboard 버전을 함께 반영하고 ROS 환경에서
+재빌드·재시작한 뒤 simulation 또는 fake Nav2로 먼저 검증합니다.
 
 ## 메시지 전송
 
@@ -421,6 +631,58 @@ curl -X POST http://127.0.0.1:9090/api/chat \
   -H "X-RoboClaw-Token: $RC_HTTP_CONTROL_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"message":"현재 배터리 상태 알려줘"}'
+```
+
+### 실행 예산과 결과 대기 상한
+
+일반 메시지는 동기 호출입니다. 대시보드는 세 값을 서로 다른 용도로 씁니다.
+
+| 노드 파라미터 | 기본값 | 용도 |
+| --- | --- | --- |
+| `request_timeout_sec` | `30.0` | 조회/RPC 상한. 액션 서버 연결·goal 응답 대기 |
+| `chat_task_timeout_sec` | `600.0` | `ExecuteTask` goal 의 `timeout_sec`. 에이전트 작업 예산(에이전트 기본값과 동일) |
+| `chat_result_wait_sec` | `60.0` | 대시보드가 HTTP 응답을 붙잡고 결과를 기다리는 상한 |
+
+`request_timeout_sec` 은 짧은 조회 상한이므로 작업 예산으로 쓰지 않습니다. 지도 이동
+메시지는 호출자가 준 180초를 예산과 대기 상한에 함께 사용합니다.
+
+### 결과 미확인(`unknown`)
+
+결과 대기 상한(`chat_result_wait_sec`)이 지나면 `success: false`와 함께
+`unknown: true`를 반환합니다. 이 경로는 goal을 취소하지 않으므로 **에이전트가 계속
+실행 중일 수 있습니다**. 따라서 이 응답을 "실패"로 단정하지 않습니다.
+
+- 웹 UI는 미확인 응답을 경고 문구로 표시하고, 상단 에이전트 상태·현재 스킬·로그로
+  이후 진행을 확인하도록 안내합니다.
+- 최종 성공·실패·도착 여부는 이 응답이 아니라 이후 관측(상태, 스킬 결과, 로그,
+  지도 이동은 `/api/status.navigation_request`)으로 판단합니다.
+- 미확인 상태에서 자동 재전송하지 않습니다. 같은 명령을 다시 보내면 에이전트가
+  중복 실행할 수 있습니다.
+
+### 웹 UI 전송 동작
+
+- 전송 중에는 결과 영역에 `전송 중…`을 표시하고 **전송 버튼을 비활성**해 같은
+  메시지가 두 번 전달되지 않게 막습니다(에이전트 중복 실행 방지).
+- 빈 메시지는 HTTP 요청 없이 `메시지를 입력하세요.` 경고만 표시합니다.
+- 접수되면(성공·미확인) 입력창을 비우고, 실패하면 재전송할 수 있도록 입력을 남깁니다.
+- `chat_view.js` 를 찾지 못하면 전송 영역에 원인과 조치(패키지 재빌드)를 남깁니다.
+  404로 패널이 조용히 죽지 않습니다.
+
+### 웹 리소스 누락 점검
+
+`web/index.html`이 참조하는 `/assets/*` 파일이 설치본에 없으면(오래된
+`--symlink-install` 트리 등) 브라우저는 404를 받고 해당 패널만 동작하지 않습니다.
+대시보드 노드는 시작 시 누락 목록을 `WARN`으로 남깁니다.
+
+```text
+[Dashboard] 웹 리소스 누락(설치가 오래되었을 수 있음): /assets/chat_view.js — robo_claw_dashboard 패키지를 다시 빌드한 뒤 새로고침하세요.
+```
+
+이 경고가 보이면 다음을 실행합니다.
+
+```bash
+./scripts/run_in_ros_env.sh --ros-only colcon build --symlink-install \
+  --packages-up-to robo_claw_dashboard
 ```
 
 ## 테스트 시나리오 실행 및 보고서 다운로드
@@ -437,7 +699,7 @@ Docker 로 기동한 대시보드 컨테이너는 호스트의 CLI 설정(`~/.co
 
 | 입력 항목 | 예 | 설명 |
 | --------- | -- | ---- |
-| 서버 URL | `http://192.168.50.47:30180` | `http(s)://host[:port]` 만 허용 (그 외 스킴/경로/쿼리는 400) |
+| 서버 URL | `http://192.168.50.47:30180` | `http(s)://host[:port]` 만 허용 (그 외 스킴/경로/쿼리는 400). 허용 목록(`config_server_allowlist`)에 없는 호스트와 링크로컬·클라우드 메타데이터 주소는 거부 |
 | 로봇 이름 | `former` | `rclaw launch <robot> <environment>` 의 첫 인자 |
 | 환경 | `kon47` | `rclaw launch <robot> <environment>` 의 두 번째 인자 |
 | 디바이스 토큰 | (선택) | AI Config Server 디바이스 토큰. 인증은 `Authorization: Bearer` 로 전송합니다. |
@@ -445,6 +707,7 @@ Docker 로 기동한 대시보드 컨테이너는 호스트의 CLI 설정(`~/.co
 - 값은 브라우저 `localStorage`(`rc.scenario.config`)에만 저장되며 서버 프로세스는 보관하지 않습니다.
 - 로봇 이름·환경을 비우면 로컬 캐시 경로(`~/.robo_claw/config_cache/<robot>_<env>`)도 계산되지 않으므로 둘 다 입력해야 합니다.
 - 입력값은 `POST /api/scenarios/sync` 로 전송되고, 서버는 해당 조합으로 활성 시나리오를 조회한 뒤 `~/.robo_claw/config_cache/<robot>_<env>/scenario.json` 에 캐시합니다. 컨테이너 안에서는 이 경로가 휘발성입니다.
+- 동기화 요청은 로봇을 움직이지 않지만 대시보드가 사용자가 지정한 호스트로 직접 HTTP 요청을 보내므로 `control` 권한이 필요합니다. 허용 호스트를 미리 고정하려면 `config_server_allowlist` 파라미터를 사용합니다.
 - AI Config Server 는 디바이스 엔드포인트에서 **디바이스 토큰 또는 어드민 토큰**을 모두 허용합니다. 어드민 토큰은 설정 쓰기 권한까지 가지므로 브라우저 저장소에 남는 이 입력란에는 권한이 좁은 디바이스 토큰을 사용합니다.
 - 동기화 결과는 제목 옆 라벨에 `(AI Config 서버 · 14:03:21)`, `(로컬 캐시 · …)`, `(내장 기본값 · …)` 처럼 출처와 시각으로 표시되고, 실패 사유는 패널 상단 경고 박스에 표시됩니다.
 - 인증 실패(`HTTP 401/403`)는 디바이스 토큰, 활성 시나리오 없음(`HTTP 404`)은 AI Config Server 대시보드의 활성화 여부를 각각 경고 박스에서 안내합니다.
@@ -453,7 +716,7 @@ Docker 로 기동한 대시보드 컨테이너는 호스트의 CLI 설정(`~/.co
 ```bash
 # 웹 UI 와 같은 동기화 요청 (디바이스 토큰은 본문)
 curl -s -X POST http://127.0.0.1:9090/api/scenarios/sync \
-  -H "X-RoboClaw-Token: $RC_HTTP_READONLY_TOKEN" \
+  -H "X-RoboClaw-Token: $RC_HTTP_CONTROL_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"config_server_url":"http://192.168.50.47:30180","robot_name":"former","environment":"kon47","device_token":"<device-token>"}'
 ```

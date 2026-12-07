@@ -124,11 +124,45 @@ RC_AGENT_ID=cloi02
 이 토픽을 사용합니다. 스킬 호출에서 `map_topic`을 생략해도 적용합니다. 기존
 로봇의 미설정 기본 토픽은 `/map`으로 유지합니다.
 
-갱신형 지도는 transient-local 또는 volatile 여부와 관계없이 10초 이내 데이터만
-사용합니다. 수신되지 않거나 frame이 맞지 않으면 지도 기반 판단을 차단합니다.
+transient-local(latched) 지도는 stamp와 관계없이 수용합니다. CLOiD `/lio/grid_map`은
+`grid_map_node`가 1회 발행한 뒤 stamp를 갱신하지 않으므로, 10초 freshness 상한을
+적용하면 정지 상태에서 맵을 영구히 놓치게 됩니다. freshness는 volatile 스트림에만
+적용하고, 맵 나이는 `map_metadata.map_age_sec`으로 보고합니다. 수신되지 않거나
+frame이 맞지 않으면 지도 기반 판단을 차단합니다.
 배포 후 `/lio/grid_map`이 `nav_msgs/msg/OccupancyGrid`인지, publisher의 QoS,
 발행 주기, `header.frame_id`와 `map_frame`의 일치를 확인합니다. 자세한 설정은
 [지도 설정](CONFIGURATION_GUIDE.md#로봇별-지도-토픽)을 참고합니다.
+
+### 저장된 지도 적용과 위치추정 시작(대시보드)
+
+CLOiD의 위치추정은 LIO(`lio-fr-system`)가 담당합니다. 매핑 모드에서는 현재 매핑 지도가
+`/lio/grid_map`으로 나오고, 저장된 지도를 적용하면 `/switch_mode`가 3D 맵을 읽은 뒤
+`grid_map_node`가 `/load_grid_map`으로 2D 그리드 맵을 다시 latch 합니다. 대시보드는
+이 토픽을 그대로 보므로 **맵이 교체되면 같은 화면에서 새 지도가 표시**됩니다.
+
+대시보드 화면의 `지도` 목록과 `지도 적용 / 위치추정 시작` 버튼, 그리고
+`GET /api/localization`·`POST /api/localization/switch` API가 이 동작을 담당합니다.
+계약과 안전 조건은 [대시보드 문서](DASHBOARD.md#cloid-지도-선택과-위치추정-시작)를 따릅니다.
+
+실기에서 쓰려면 두 가지가 필요합니다.
+
+- 지도 목록 소스: 대시보드 컨테이너에 지도 디렉터리를 마운트하거나(예: 호스트
+  `/home/cloi/data/maps` → 컨테이너 `/ws/maps`) `localization_map_names_json` 에 허용할
+  지도 이름을 지정합니다. 이 저장소의 `cloid_config.yaml` 은
+  `robo_claw_dashboard_node` 섹션에서 `lio_status_topic`·`switch_mode_service`·
+  `localization_map_dir` 을 지정합니다.
+- `src/lio_fr_system_msgs`(upstream `lio_fr_system_msgs` 와 와이어 호환 서브셋)를 함께
+  빌드해야 `/switch_mode`를 호출할 수 있습니다. 없으면 대시보드가 제어 불가 사유를
+  표시하고 요청을 503으로 거부합니다.
+
+`/initialpose`는 **localization 모드에서만** 효력이 있고, 실기(2026-11-19)에서는 **효력이
+없었습니다**. `lio_node`가 토픽을 받고 `/lio_node/status`를 `relocalizing_pose`로 바꾸지만
+재위치추정을 끝내지 않아 `ready`로 돌아오지 않습니다. 그래서 대시보드의 초기 위치 설정은
+CLOiD에서 `/initialpose` 대신 **현재 지도 + 시드 좌표로 `/switch_mode`를 호출**하며(202 접수),
+완료는 `/api/localization` 상태로 확인합니다. 이 경로는 대시보드 파라미터로 선택합니다
+(`cloid_config.yaml` 은 `initial_pose_mode: "lio"` 를 명시하고, 기본값 `auto` 도
+`robot_config:=cloid` 프로필을 보고 LIO 를 고름). `/lio_node/status`가 `mapping`이면 두 경우
+모두 요청을 거부합니다.
 
 ### 개체별 스킬·소울 가이드 선택
 
@@ -165,7 +199,9 @@ CLOiD 실기 제약은 다음과 같습니다(휴머노이드 스킬 개발 시 
   도달하지 않으므로 베이스 이동·회전은 Nav2 action(`navigate_to_pose`, `spin`)을
   사용합니다.
 - AMCL이 없어 `/amcl_pose` 와 `/reinitialize_global_localization` 이 없습니다
-  (`self_localize` 사용 불가).
+  (`self_localize` 사용 불가). `/initialpose` 는 `lio_node` 가 구독하지만, 토픽 경로로는
+  재위치추정이 완료되지 않습니다(2026-11-19 실기 확인). 초기 위치는 대시보드가
+  `/switch_mode`(`set_initial_pose: true`)로 지도와 함께 넘기는 경로를 씁니다.
 - RGB 카메라는 `sensor_msgs/CompressedImage` 만 발행합니다.
 - 팔/hand 제어 백엔드가 아직 없어 `manipulation_enabled=false` 로 기동하며,
   일반 조작 계열 스킬은 실행 단에서 차단됩니다.
@@ -174,13 +210,91 @@ CLOiD 실기 제약은 다음과 같습니다(휴머노이드 스킬 개발 시 
 
 CLOiD의 `tidy_home`은 명확한 폐기물뿐 아니라 수건, 쿠션/방석, 명확한 빨래/세탁물도 관찰 후보로 인식합니다. `cleanup_demo` 시연 스킬은 `cloid` 프로필의 모든 개체가 검토된 allowlist를 갖출 때 등록되며, 로컬 allowlist가 없으면 동료에게 단발 위임합니다. 생활용품은 유형별 안전 보관 장소가 확인되는 실제 `manipulation` 동료에게만 요청할 수 있습니다. 이 고정 모션 시연은 물체를 집거나 옮기는 기능이 아닙니다. 위임 전에는 Nav2 안전 검사를 거친 짧은 상대 이동으로 접근 공간을 확보하며, 이동이 거부되면 요청을 보내지 않습니다.
 
-시연 요청은 방 이름, 대상 이름, 관찰 요약을 전달합니다. 대상의 3D 좌표나 파지 궤적은 전달하지 않습니다. 요청을 받은 로봇은 자신의 기억 장소에서 방을 해석해 이동한 뒤 카메라로 대상을 다시 확인해야 합니다. 대상이 다시 보이지 않거나 모호·위험하면 모션을 실행하지 않습니다.
+시연 요청은 방 이름, 대상 이름, 관찰 요약을 전달합니다. 대상의 3D 좌표나 파지 궤적은 전달하지 않습니다. 요청을 받은 로봇은 자신의 기억 장소를 해석해 이동한 뒤 **사방 재관찰 없이** 검토된 시연 모션을 바로 요청합니다(신발·신발장 요청은 모션 전에 90° 회전). 재관찰·대상 확인은 `cleanup_demo` 경로에서 수행하지 않으므로, 대상이 현장에 없더라도 시연 모션 자체는 요청됩니다. 실제 물체 정리 여부는 확인하지 않습니다.
 
 시연 경로 플래그는 기본 `true`입니다. `RC_AGENT_ID`가 `cloid01` 또는 `cloi01`일 때 기본 allowlist `[22, 60]`을 쓰고, 다른 개체는 `RC_CLOID_CLEANUP_DEMO_MOTION_IDS_JSON`을 명시해야 합니다. ID 22는 좌우 탐색(`scan`), ID 60은 등록된 `wipe_2` 모션입니다. `[]`를 지정하면 시연 스킬이 등록되지 않습니다. ID 59도 명시적 allowlist에 넣을 수 있습니다. 단, 시연 선택기는 실행 시점 모션 카탈로그의 `pre_id`가 비어 있는 항목만 선택하며 선행 모션을 자동 실행하지 않습니다. 따라서 카탈로그에 ID 60의 `pre_id=59`가 표시되면 ID 60은 계속 차단됩니다. allowlist가 없는 개체는 시연 대신 동료 위임 경로를 사용하며, 공통 CLOi 설정의 기존 상태 표시 모션은 기본 비활성화입니다.
 
 CLOi MotionCmd에는 완료 응답이 없으므로 이 경로의 결과는 모션 **실행 요청**까지만 확인합니다. 메시지는 임시 시연과 실제 정리 여부를 구분하며, 물체를 집거나 옮겼다거나 정리가 완료됐다고 보고하지 않습니다. `manipulation_enabled=false`는 계속 유지합니다.
 
 직접 모션 스킬 `execute_cloid_motion`은 사용자가 `confirm=true`로 실행을 명시 승인하면 카탈로그의 단일 `pre_id` 선행 모션을 먼저 요청하고 10초 뒤 대상 모션을 요청합니다. 선행 ID 누락·순환·중첩은 차단합니다. 완료 피드백은 없으므로 10초는 완료 보장이 아닌 간격 설정입니다. 이 순차 실행은 정리 시연에 적용되지 않습니다. 정리 시연은 기존처럼 `pre_id` 모션을 선택하지 않으며, `pre_id` 선행 모션도 실행하지 않습니다.
+
+### 시연 cue 전송(TCP/UDP)
+
+시연 모션 명령이 발행된 직후, 설정된 외부 장비로 UTF-8 바이트를 **1회** 전송합니다
+(데모 cue). 별도 스킬이 아니라 시연 경로의 부수 효과이며, 목적지와 바이트는 로봇
+프로필 값만 사용합니다. LLM이나 요청 메시지로 목적지·payload를 바꿀 수 없습니다.
+**기본값은 활성**이고 목적지는 시연 장비(`192.168.50.86:5005`)입니다. 끄려면
+`cloid_demo_signal_enabled: false`로 둡니다.
+
+| 파라미터 (`cloid_config.yaml`) | 기본값 | 의미 |
+| --- | --- | --- |
+| `cloid_demo_signal_enabled` | `true` | cue 전송 활성화(기본 활성) |
+| `cloid_demo_signal_protocol` | `"tcp"` | `tcp` 또는 `udp` |
+| `cloid_demo_signal_host` | `"192.168.50.86"` | 목적지 호스트/IP(스킴·경로 불가) |
+| `cloid_demo_signal_port` | `5005` | 목적지 포트(1~65535) |
+| `cloid_demo_signal_payload` | `"shoe pick"` | UTF-8 payload(제어문자 불가, 128바이트 상한) |
+| `cloid_demo_signal_terminator` | `"none"` | `none`/`lf`/`crlf` — 개행은 이 값으로만 붙입니다 |
+| `cloid_demo_signal_timeout_sec` | `1.0` | 연결·전송 타임아웃(0.1~3.0초) |
+| `cloid_demo_stop_after_sec` | `8.0` | 시연 모션 요청 후 `MotionCmd STOP` 까지 대기(0~60초, 모션 길이보다 길게) |
+
+```yaml
+robo_claw_agent_node:
+  ros__parameters:
+    cloid_demo_signal_enabled: true
+    cloid_demo_signal_protocol: "tcp"
+    cloid_demo_signal_host: "192.168.50.86"
+    cloid_demo_signal_port: 5005
+    cloid_demo_signal_payload: "shoe pick"
+    cloid_demo_signal_terminator: "none"
+    cloid_demo_signal_timeout_sec: 1.0
+```
+
+- 순서는 **모션 요청 → `cloid_demo_stop_after_sec` 대기 → `MotionCmd STOP` → cue 전송**입니다.
+  모션만 요청하면 tofu 의 `joint_motion_controller` 가 active 로 남아 다른 프로그램이 joint 를
+  제어하지 못하므로, 모션 길이만큼 기다린 뒤 STOP 을 1회 보내 vendor 가 hold 컨트롤러로
+  복귀하도록 합니다. STOP 실패는 시연 결과를 바꾸지 않고(`demo_stop.status=failed`) cue 는
+  그대로 전송합니다.
+- STOP 은 **best-effort 로 반드시 발행**합니다. Motion Player 구독자를 확인하지 못해도
+  (DDS 디스커버리 지연·QoS 불일치·vendor 재시작) 명령은 발행하며, 전달이 확인되지 않은
+  경우만 `demo_stop.note=motion_player_unconfirmed` 로 남깁니다. joint 제어 복귀가
+  우선이므로 이 경우에도 cue 는 전송합니다.
+- 모션 요청이 거부되거나 예외·타임아웃으로 끝난 경우에도 `MotionCmd START` 가 이미
+  발행됐을 수 있으므로 **대기 없이 STOP 을 1회 발행**합니다(`wait_sec=0`). 이때는 cue 를
+  보내지 않습니다. 실패 결과에는 `demo_stop` 이 함께 실립니다.
+- 전송 시점은 시연 모션 명령이 실제로 발행되고 STOP 까지 마친 직후입니다. 두 시연 경로가 같은 cue 를 씁니다.
+  - `cleanup_demo`(동료·Maestro 시연 요청): `execute_cloid_motion` 성공 직후
+  - `tidy_home` 로컬 시연: `demo_motion_executed` 로 끝나는 실행 직후
+  모션 명령이 거부되거나 실행 노드가 실패하면 cue 를 보내지 않습니다. MotionCmd 완료
+  피드백이 없으므로 cue 시점도 "모션 요청/실행" 시점이며, 실제 동작 완료 시점은
+  확인할 수 없습니다.
+- 실패·타임아웃은 시연 결과를 바꾸지 않습니다. 시연은 그대로 `motion_requested`로 끝나고
+  결과의 `demo_signal`에 `sent`/`failed`/`skipped`와 사유 코드(`disabled`,
+  `invalid_host` 등), 전송 바이트 수만 남깁니다. payload 원문과 서버 응답은 기록하지
+  않습니다.
+- 재시도는 없습니다(중복 cue로 외부 효과가 두 번 트리거되는 것을 막습니다).
+- 관측 패널에는 `demo_signal` 단계로 결과가 표시됩니다.
+- 수신 측이 줄 단위로 파싱한다면 `cloid_demo_signal_terminator: "lf"`로 `\n`을 붙입니다.
+
+**신발·신발장 시연은 모션 전에 지정한 절대 방위로 정렬**합니다. 장소/대상 텍스트에
+`신발`, `신발장`, `shoe` 등이 있으면 현재 map 프레임 yaw 와 목표 방위의 최단 차이를
+계산해 Nav2 `/spin` 으로 회전한 뒤 모션을 요청합니다. 목표 방위는 로봇 프로필
+`cloid_demo_shoe_heading_deg`(기본 **`64.2`**, map 프레임 기준 도, 빈 값이면 회전 안 함)로
+조정하고, 회전이 실패하거나 안전 게이트에서 거부되면 모션을 실행하지 않습니다
+(fail closed, 사유 `demo_turn_failed`). 현재 자세(TF `map → base_link`)를 읽을 수 없으면
+회전만 생략하고 모션은 진행합니다. `cleanup_demo`(동료 시연 요청)와 `tidy_home` 로컬
+시연(도착 직후 실행·LLM 결정 분기) 세 경로가 같은 `apply_before_demo` 진입점으로
+동일한 규칙과 관측 문구를 씁니다. 직접 `/cmd_vel`(Twist) 제어는 CLOiD 에 적용되지 않으므로
+`rotate` 스킬 대신 Nav2 Spin 을 사용합니다.
+
+로컬 시연 개체(`tidy_home` → `demo_motion_executed`)는 사방 회전 관찰과 정리 대상
+확인을 모두 건너뜁니다. 장소에 도착하면 검토된 allowlist 모션을 골라 곧바로 실행을
+요청하고 cue 를 1회 보냅니다(관측 단계 `demo_motion`). 사방 관찰
+(`describe_surroundings`의 `capture_4way`: 정면/우/후/좌 90° 회전·촬영)과
+`needs_clarification`/`no_target` 판정은 시연 allowlist가 없는 일반 정리 로봇에만
+적용됩니다. 모션 목록을 확인할 수 없거나 allowlist 에 실행 가능한 모션이 없으면
+실행하지 않습니다(fail closed). 시연 실행 결과는 실패가 아니라 처리 완료(`finished`)로
+보고하며, 관측 문구로 "실제 물체 정리 완료는 확인되지 않았습니다"를 함께 남깁니다.
+
 
 ## 포장용 최소 부피 자세
 
@@ -501,3 +615,20 @@ vision 패키지는 모델 파일 없이도 빌드에 성공할 수 있습니다
 ```
 
 이것은 Azure LLM 연결 문제와 별개입니다.
+
+### EtherCAT이 연결된 상태처럼 보이지만 관절 제어가 중단
+
+한 CLOiD 배포에서 EtherCAT 라이선스가 유효하지 않은 경우 기동 후 약 60분 뒤 프레임
+송신과 관절 제어가 중단된 사례가 있습니다. Docker가 `running`·`healthy`이거나
+`/safety/motor_enable`이 true인 것만으로 EtherCAT과 관절 상태가 정상이라고 판단하지
+않습니다. 현재 기기의 라이선스·상태는 배포 설정과 controller manager에서 다시 확인합니다.
+
+```bash
+ros2 control list_controllers -c /controller_manager
+timeout 6s ros2 topic hz /joint_states
+```
+
+`joint_state_broadcaster` 또는 관절 상태·팔 TF가 갱신되지 않으면 새로운 팔 동작을
+요청하지 말고 로봇을 안전하게 정지한 뒤 EtherCAT 로그와 controller 상태를 확인합니다.
+라이선스가 필요하면 해당 EtherCAT NIC에 유효한 키를 발급받아 기기별 설정 경로로
+전달합니다. 다른 기기의 키를 복사하지 않으며 키 값은 로그나 문서에 기록하지 않습니다.

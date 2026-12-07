@@ -16,11 +16,23 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 from .adapters.http_handlers import make_handler
-from .adapters.ros_adapter import RosBackend
+from .adapters.param_defaults import discover_map_names
+from .adapters.ros_adapter import (
+    DEFAULT_CHAT_RESULT_WAIT_SEC,
+    DEFAULT_CHAT_TASK_TIMEOUT_SEC,
+    RosBackend,
+)
 from .adapters.security import DashboardHttpSecurityPolicy
-from .application.scenario_runner import ScenarioConfig, resolve_cli_config_defaults
+from .application.scenario_runner import (
+    ScenarioConfig,
+    normalize_host_entry,
+    resolve_cli_config_defaults,
+)
 from .application.service import DashboardService
 from .domain.exposure import ERROR, exposure_findings, is_loopback_host, parse_allowed_cidrs
+from .domain.localization import INITIAL_POSE_COVARIANCE
+from .domain.localization_mode import parse_initial_pose_mode, parse_map_names
+from .domain.paths import missing_web_assets
 
 DEFAULT_BLOCKED_SKILLS = [
     "delete_file",
@@ -30,6 +42,12 @@ DEFAULT_BLOCKED_SKILLS = [
 ]
 
 DEFAULT_CIDRS_JSON = '["127.0.0.1/32", "::1/128"]'
+
+
+def _normalize_allowlist(raw: str) -> frozenset[str]:
+    """쉼표(또는 공백) 구분 허용 목록을 정규화된 ``host:port`` 집합으로 변환한다."""
+    entries = [part for part in raw.replace(" ", ",").split(",") if part.strip()]
+    return frozenset(entry for entry in (normalize_host_entry(item) for item in entries) if entry)
 
 
 def _parse_list(raw: str, default: list[str] | None = None) -> list[str]:
@@ -75,12 +93,25 @@ class DashboardNode(Node):
         self._declare("peers_service", "/robo_claw_messenger_client_node/list_peers")
         self._declare("status_topic", "")
         self._declare("request_timeout_sec", 30.0)
+        # 일반 채팅: 에이전트에 넘길 작업 예산과 HTTP 응답 대기 상한을 분리한다.
+        # request_timeout_sec(30초)은 조회/RPC 상한이므로 작업 예산으로 쓰지 않는다.
+        self._declare("chat_task_timeout_sec", DEFAULT_CHAT_TASK_TIMEOUT_SEC)
+        self._declare("chat_result_wait_sec", DEFAULT_CHAT_RESULT_WAIT_SEC)
         # 로봇마다 지도 토픽이 다르다(former0047 `/map`, CLOiD `/lio/grid_map`).
         # 쉼표로 여러 개를 지정하면 데이터가 들어오는 토픽을 사용한다.
         self._declare("map_topic", "/map,/lio/grid_map")
         self._declare("map_frame", "map")
         self._declare("base_frame", "base_link")
         self._declare("initialpose_topic", "/initialpose")
+        # 초기 위치 적용 경로: auto(프로필 기반) | amcl(/initialpose) | lio(/switch_mode 시드).
+        self._declare("initial_pose_mode", "auto")
+        # CLOiD LIO: 상태 토픽/모드 전환 서비스/맵 목록. 다른 로봇에서는 비워 두면 기능만 꺼진다.
+        self._declare("lio_status_topic", "/lio_node/status")
+        self._declare("switch_mode_service", "/switch_mode")
+        self._declare("localization_map_dir", "/ws/maps")
+        self._declare("localization_map_names_json", "[]")
+        self._declare("switch_mode_timeout_sec", 200.0)
+        self._declare("initialpose_covariance", INITIAL_POSE_COVARIANCE)
         self._declare("config_query_timeout_sec", 2.0)
         # 로그 패널: /rosout 구독 버퍼(최근 N 줄)와 발행 토픽.
         self._declare("log_topic", "/rosout")
@@ -96,6 +127,9 @@ class DashboardNode(Node):
         self._declare("robot_config", "")
         self._declare("config_environment", "")
         self._declare("config_server_url", "")
+        # 사용자 입력 AI Config 서버 URL 의 호스트 허용 목록(쉼표 구분 host[:port]).
+        # 비어 있으면 startup 설정 호스트만 허용 목록에 포함된다.
+        self._declare("config_server_allowlist", "")
         self._declare("config_device_token", "")
         self._declare("scenario_file", "")
         self._declare("robot_soul_file", "")
@@ -108,10 +142,40 @@ class DashboardNode(Node):
         battery_topic = str(self.get_parameter("battery_topic").value)
         status_topic = str(self.get_parameter("status_topic").value)
         timeout = _as_float(self.get_parameter("request_timeout_sec").value, 30.0)
+        chat_task_timeout = _as_float(
+            self.get_parameter("chat_task_timeout_sec").value, DEFAULT_CHAT_TASK_TIMEOUT_SEC
+        )
+        chat_result_wait = _as_float(
+            self.get_parameter("chat_result_wait_sec").value, DEFAULT_CHAT_RESULT_WAIT_SEC
+        )
         map_topic = str(self.get_parameter("map_topic").value or "")
         map_frame = str(self.get_parameter("map_frame").value or "map")
         base_frame = str(self.get_parameter("base_frame").value or "base_link")
         initialpose_topic = str(self.get_parameter("initialpose_topic").value or "/initialpose")
+        lio_status_topic = str(self.get_parameter("lio_status_topic").value or "")
+        switch_mode_service = str(self.get_parameter("switch_mode_service").value or "/switch_mode")
+        switch_mode_timeout = _as_float(self.get_parameter("switch_mode_timeout_sec").value, 200.0)
+        initialpose_covariance = _as_float(
+            self.get_parameter("initialpose_covariance").value, INITIAL_POSE_COVARIANCE
+        )
+        # 로봇 프로필(cloid/former/...)에 따라 초기 위치 적용 경로가 다르다.
+        # 이름만 보고 판단하면 AMCL 로봇도 기본 토픽 이름 때문에 LIO 로 오인하므로,
+        # 프로필 설정을 SSOT 로 쓴다(파라미터로 명시적 override 가능).
+        initial_pose_mode = parse_initial_pose_mode(
+            self.get_parameter("initial_pose_mode").value,
+            str(self.get_parameter("robot_config").value or "")
+            or os.environ.get("RC_ROBOT_CONFIG", ""),
+        )
+        raw_initial_pose_mode = str(self.get_parameter("initial_pose_mode").value or "")
+        if raw_initial_pose_mode.strip().lower() not in ("", "auto", "amcl", "lio"):
+            self.get_logger().warn(
+                f"[Dashboard] initial_pose_mode 값이 올바르지 않아 auto 로 처리합니다: "
+                f"{raw_initial_pose_mode!r} → {initial_pose_mode}"
+            )
+        map_root = str(self.get_parameter("localization_map_dir").value or "/ws/maps")
+        map_names, map_source = self._resolve_map_names(
+            str(self.get_parameter("localization_map_names_json").value or ""), map_root
+        )
         config_timeout = _as_float(self.get_parameter("config_query_timeout_sec").value, 2.0)
         log_topic = str(self.get_parameter("log_topic").value or "/rosout")
         log_buffer_size = _as_int(self.get_parameter("log_buffer_size").value, 500)
@@ -125,6 +189,15 @@ class DashboardNode(Node):
             self._resolve_contract_file()
         )
         static_root = _resolve_static_root(str(self.get_parameter("static_root").value), self)
+        # 설치가 오래되어 web/assets 의 새 JS 가 빠지면 브라우저는 404 를 받고 해당
+        # 패널이 조용히 동작하지 않는다(예: 채팅 전송). 시작 시 원인을 드러낸다.
+        missing_assets = missing_web_assets(static_root)
+        if missing_assets:
+            self.get_logger().warn(
+                "[Dashboard] 웹 리소스 누락(설치가 오래되었을 수 있음): "
+                + ", ".join(missing_assets)
+                + " — robo_claw_dashboard 패키지를 다시 빌드한 뒤 새로고침하세요."
+            )
 
         # 시나리오 테스트 설정 구성
         robot_name = str(self.get_parameter("robot_config").value or "") or os.environ.get(
@@ -170,6 +243,9 @@ class DashboardNode(Node):
             environment=environment,
             config_server_url=config_server_url,
             device_token=device_token,
+            allowed_config_hosts=_normalize_allowlist(
+                str(self.get_parameter("config_server_allowlist").value or "")
+            ),
             scenario_file=scenario_file,
             cache_dir=cache_dir,
             robot_soul_file=robot_soul_file,
@@ -198,6 +274,8 @@ class DashboardNode(Node):
             battery_topic=battery_topic,
             status_topic=status_topic or None,
             request_timeout_sec=timeout,
+            chat_task_timeout_sec=chat_task_timeout,
+            chat_result_wait_sec=chat_result_wait,
             map_topic=map_topic,
             map_frame=map_frame,
             base_frame=base_frame,
@@ -210,8 +288,19 @@ class DashboardNode(Node):
             declared_defaults=self._declared_defaults,
             log_topic=log_topic,
             log_buffer_size=log_buffer_size,
+            lio_status_topic=lio_status_topic,
+            switch_mode_service=switch_mode_service,
+            switch_mode_timeout_sec=switch_mode_timeout,
+            initial_pose_mode=initial_pose_mode,
         )
-        self._service = DashboardService(backend, scenario_config=scenario_cfg)
+        self._service = DashboardService(
+            backend,
+            scenario_config=scenario_cfg,
+            initialpose_covariance=initialpose_covariance,
+            localization_map_names=map_names,
+            localization_map_root=map_root,
+            switch_mode_timeout_sec=switch_mode_timeout,
+        )
         handler = make_handler(self._service, static_root, security)
 
         self._http_server = ThreadingHTTPServer((host, port), handler)
@@ -223,6 +312,13 @@ class DashboardNode(Node):
         )
         self.get_logger().info(
             f"[Dashboard] log topic={log_topic or '(disabled)'} buffer={backend.log_capacity}"
+        )
+        self.get_logger().info(
+            f"[Dashboard] localization status={lio_status_topic or '(disabled)'} "
+            f"switch_mode={switch_mode_service or '(disabled)'} "
+            f"initial_pose={initial_pose_mode} "
+            f"maps={len(map_names)}({map_source}) root={map_root} "
+            f"interface={'ok' if backend.switch_mode_supported else 'missing(lio_fr_system_msgs)'}"
         )
         if cidr_error:
             self.get_logger().error(f"[Dashboard] {cidr_error}")
@@ -237,6 +333,16 @@ class DashboardNode(Node):
         """파라미터를 선언하고 기본값을 기록한다(설정 패널의 기본값 표시용)."""
         self._declared_defaults[name] = default
         self.declare_parameter(name, default)
+
+    def _resolve_map_names(self, raw: str, map_root: str) -> tuple[list[str], str]:
+        """맵 목록 파라미터를 우선 사용하고, 비었으면 지도 디렉터리를 읽는다."""
+        names = parse_map_names(raw)
+        if names:
+            return names, "config"
+        discovered = discover_map_names(map_root)
+        if discovered:
+            return discovered, "directory"
+        return [], "none"
 
     def _resolve_contract_file(self) -> str:
         """계약 기본값 파일(runtime-contract.json) 경로를 찾는다(없으면 빈 문자열)."""
@@ -284,6 +390,11 @@ class DashboardNode(Node):
         )
 
     def _shutdown_http(self) -> None:
+        try:
+            # 새 지도 목표 접수를 막고 진행 중인 자기 goal 만 취소 요청한다(타 태스크 불간섭).
+            self._service.shutdown()
+        except Exception:  # noqa: BLE001 - 종료 중 최선의 노력
+            self.get_logger().debug("dashboard map goal shutdown 오류: %s", exc_info=True)
         try:
             self._http_server.shutdown()
             self._http_server.server_close()

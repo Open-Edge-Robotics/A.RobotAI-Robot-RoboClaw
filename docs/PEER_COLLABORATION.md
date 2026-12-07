@@ -13,6 +13,9 @@ Maestro가 로봇 명령의 단일 경로인 배포에서는 아래 기능이 **
   `false`/`[]`로 정규화하며, 값이 남아 있어도 client_node가 연결을 열지 않습니다.
 - 동료 작업이 필요하면 스킬 결과의 `peer_requests`로 보고하고, Maestro가 해당
   동료에게 후속 작업을 보냅니다. `RC_PEER_HANDOFF_MODE=direct`는 무시됩니다.
+- 이미 실행 중인 자율협동 루프도 매 사이클마다 `MAESTRO_ENABLED`를 다시 확인해
+  스스로 종료합니다. 위임 전송(`_send_to_peer`)과 원격 작업 실행(`_execute_task`)도
+  같은 검사를 거치므로, 관제가 런타임에 켜져도 기존 세션이 협업을 계속하지 않습니다.
 
 **예외**: `request_yield_slot`(`~/yield_slot`)은 LLM 판단이 없는 결정론적 충돌
 방지 프로토콜이므로 Maestro 사용 중에도 유지합니다.
@@ -47,10 +50,27 @@ GRPC_TARGET_HOST=127.0.0.1
 GRPC_TARGET_PORT=50052
 
 # 1:N (여러 동료 로봇) 연결 — 설정되어 있으면 위 1:1 설정보다 우선 적용
-GRPC_TARGET_PEERS_JSON=[{"host":"192.168.1.10","port":50052,"agent_name":"butler","auth_token":"butler-to-this-robot-token","description":"집게 팔 장착 매니퓰레이터 로봇","role":"manipulator"},{"host":"192.168.1.11","port":50052,"agent_name":"former","auth_token":"former-to-this-robot-token","description":"이동형 카트 로봇","role":"agv"}]
-# 모든 로봇에서 동일한 값을 사용해야 하는 gRPC peer 인증 토큰
+GRPC_TARGET_PEERS_JSON=[{"host":"192.168.1.10","port":50052,"agent_name":"former_arm","auth_token":"former-arm-to-this-robot-token","description":"집게 팔 장착 매니퓰레이터 로봇","role":"manipulator"},{"host":"192.168.1.11","port":50052,"agent_name":"former","auth_token":"former-to-this-robot-token","description":"이동형 카트 로봇","role":"agv"}]
+# 모든 로봇에서 동일한 값을 사용해야 하는 gRPC peer 인증 토큰.
+# 로봇 내부 경로(채널→에이전트 PeerMessage)의 출처 검증에도 함께 쓰인다.
 GRPC_PEER_TOKEN=교체할_랜덤_토큰
 ```
+
+> 같은 `GRPC_PEER_TOKEN`이 **로봇 내부 경로**도 보호합니다. 협동 메시지는 채널 노드가
+> `robo_claw_msgs/srv/PeerMessage` 로 로컬 에이전트에 전달하는데, 이 ROS 서비스는 같은 DDS
+> 도메인의 다른 노드가 직접 호출할 수 있습니다. 채널 노드가 검증된 출처를 증명하도록
+> `PeerMessage.auth_token` 에 같은 토큰을 실어 보내고, 에이전트가 상수 시간 비교로 확인합니다.
+> 불일치·누락 메시지는 인박스에 넣지 않고 거부하며, 토큰이 없으면 기동 시 경고를 남기고
+> 검증하지 않습니다(하위 호환).
+>
+> 토큰을 따로 만들지 않는 이유는 배포·회전 관리 때문입니다. 다른 팀과 협업할 때 변수를 하나로
+> 유지하려면 `GRPC_PEER_TOKEN`만 설정하세요. 내부 경로에만 다른 값을 쓰고 싶으면 launch 에서
+> `peer_message_token` 파라미터로 덮어쓸 수 있습니다(기본값 = `GRPC_PEER_TOKEN`).
+>
+> peer별 원격 스킬 권한은 `remote_allowed_skills_by_peer_json` 으로 좁힙니다.
+> `{"cloid1": ["navigate_to", "say"]}` 처럼 설정하면 그 peer 는 전역 원격 allowlist 와의
+> 교집합만 요청할 수 있고, 빈 목록(`[]`)이면 어떤 스킬도 위임할 수 없습니다. 스코프가 전역
+> allowlist 를 넓힐 수는 없습니다.
 
 > `GRPC_PEER_TOKEN`(또는 `GRPC_PEER_TOKENS_JSON`)을 설정하면 이 로봇의 messenger 서버가 `127.0.0.1`이 아닌 `0.0.0.0`으로 바인딩되어 **다른 PC/로봇에서도 채팅에 접속**할 수 있고, 모든 클라이언트는 인증 토큰을 보내야 합니다. 토큰이 없으면 서버는 루프백 전용으로 동작합니다(같은 호스트에서만 접속 가능).
 >
@@ -202,7 +222,7 @@ gRPC 파일 전송은 기본 최대 `64 MiB`이며 `grpc_max_file_bytes`로 조�
 `sender_id`가 피어 식별자가 아닌 메시지는 호출 metadata의 `x-robo-claw-peer-id`로 바인딩 대상 피어를 찾습니다.
 
 ```bash
-GRPC_PEER_TOKENS_JSON={"butler":"butler-token","former":"former-token"}
+GRPC_PEER_TOKENS_JSON={"former":"former-token","former_arm":"former-arm-token"}
 ```
 
 원격 작업 실행은 `allow_remote_task_execution=true`와 `remote_allowed_skills`의 명시적 allowlist가 모두 필요합니다. allowlist가 비어 있으면 원격 작업은 거부됩니다.
@@ -396,8 +416,9 @@ agent → (ROS) CallPeerYield → messenger client_node → (gRPC SendCommand, t
 
 ## 협동 이벤트와 상세 로그
 
-`autonomous_cooperate`의 송수신, 판단, 로컬 정책, 스킬 실행·결과 회신을 구조화된
-협동 이벤트로 기록합니다. `QueryState.state_json`의 `cooperation` 객체를 통해 최근
+`autonomous_cooperate`의 송수신·판단·정책·결과 회신과 `tidy_home`·`cleanup_demo`의
+단발 정리·시연 진행을 구조화된 협동 이벤트로 기록합니다.
+`QueryState.state_json`의 `cooperation` 객체를 통해 최근
 이벤트와 작업 상태를 조회하며, [대시보드 협동 패널](DASHBOARD.md#협동-관측과-데모-화면)에서
 같은 정보를 시각화합니다. 일반 peer 호출·ROS 직접 위임·자리 양보 전체를 통합하는
 플릿 관측 기능은 포함하지 않습니다.
@@ -425,6 +446,25 @@ agent → (ROS) CallPeerYield → messenger client_node → (gRPC SendCommand, t
 메시지를 허용하되 같은 `message_id`의 재전송은 차단합니다. 로컬 `PeerMessage` 서비스와
 인박스도 상관 정보를 유지합니다. ID가 없는 기존 평문은 로컬 ID를 생성해 수신합니다.
 
+### 단발 정리·시연의 관측
+
+`tidy_home`은 실행별 `run_id`로 장소 확인·이동·관찰·위임 준비·동료 응답 대기·결과를
+기록합니다. 동료가 없거나 정리 대상이 없을 때도 로컬 진행과 종료 사유를 표시합니다.
+기존 실험 JSONL 설정을 켜야 대시보드 기록이 생기는 것은 아닙니다.
+
+정리 시연의 위임 작업은 버전 관리 요청의 `request_id`를 함께 기록하며,
+`cleanup_demo`는 자기 로봇의 장소 확인·재관찰·모션 요청·거부·실패를 기록합니다.
+`motion_requested`는 물체 정리나 모션 완료가 아닌 요청 수락 상태입니다.
+`waiting_for_peer`는 응답 대기, `cancel_requested`는 중단 요청 관측,
+`reported_to_maestro`는 관제 보고 상태로 구분합니다. 원래 스킬의 성공 판정·동작 순서·
+허용 모션·timeout·재시도·원격 실행 권한은 관측 추가로 변경하지 않습니다.
+
+`cooperation.activity_source`는 표시 중인 작업 종류를 알려주고,
+`direct_cooperation_enabled`는 직접 협동 활성 가능 여부를 별도로 알려줍니다.
+단발 작업을 표시해도 실제 자율협동 세션을 시작하거나 기존 세션을 종료하지 않습니다.
+Maestro의 직접 peer 차단 정책도 유지합니다. 상대 중간 진행을 자동으로 수집하는
+플릿 통합 화면은 제공하지 않습니다.
+
 ### 로그와 저장소
 
 - `[CooperationEvent]` JSON 로그에는 메시지 본문, 상관 ID, 판단 요약, 정책 이유와
@@ -445,8 +485,13 @@ agent → (ROS) CallPeerYield → messenger client_node → (gRPC SendCommand, t
 
 ### 배포 주의사항
 
-`PeerMessage.srv`에 상관 필드를 추가하므로 배포 시 관련 인터페이스와 소비 패키지를
-함께 재빌드해야 합니다. 재빌드하지 않은 ROS workspace와의 서비스 wire 호환은 보장하지 않습니다.
+`PeerMessage.srv`의 상관 필드와 `CallPeerRobot.srv` 응답의 `result_json`을 사용하므로
+배포 시 관련 인터페이스와 소비 패키지를 함께 재빌드해야 합니다.
+`call_peer_robot`은 이 구조화 결과를 `peer_result`로 보존하며, ROS 직접 위임은
+`ExecuteTask.skill_results`의 결과 JSON을 사용합니다. 상대 시연의 `request_id`와
+명시적인 `motion_requested` 상태를 확인해야 시연 요청 수락으로 표시합니다.
+문자 응답이나 송신 큐 등록만 확인한 경우에는 결과 미확인 상태를 유지합니다.
+재빌드하지 않은 ROS workspace와의 서비스 wire 호환은 보장하지 않습니다.
 실제 로봇에 적용하기 전에 fake/mock 테스트와 ROS 환경의 인터페이스 생성·전달을 검증합니다.
 공통 runtime contract나 기존 원격 실행 권한·allowlist·취소 정책은 변경하지 않습니다.
 Maestro 배포에서는 직접 협동이 계속 비활성화됩니다.

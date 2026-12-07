@@ -28,10 +28,11 @@ from ..skills.cooperation_skill.envelope import (
 )
 from ..skills.fleet_handoff import PEER_COLLAB_SKILLS, maestro_control_active
 from ..skills.limits import load_limits_dict
+from ..tracing import flush_tracing
 from ..types import AgentState
 from .eligibility_gate import step_routing_mode
 from .execution import ExecutionMixin
-from .heartbeat_watchdog import HeartbeatWatchdog
+from .heartbeat_watchdog import HeartbeatWatchdog, clock_for_node
 from .initialization import (
     load_skills,
     setup_last_pose_tracking,
@@ -40,6 +41,7 @@ from .initialization import (
     setup_ros_interfaces,
     setup_tf,
 )
+from .map_goal.tracker import map_navigation_request_snapshot
 from .nav_safety import register_cloid_navigation_pose_invalidation
 from .params import declare_agent_parameters, read_agent_parameters
 from .planner import LLMPlanner
@@ -48,7 +50,6 @@ from .prompts import (
     assemble_system_prompt,
     load_robot_limits,
     load_robot_soul,
-    load_script_skills_guide,
     load_skills_guide,
     load_system_prompt,
     load_troubleshooting_guide,
@@ -112,11 +113,27 @@ class AgentNode(Node, ExecutionMixin):
         self._compact_skill_prompt = p.compact_skill_prompt
         self._robot_soul = load_robot_soul(p.soul_file)
         self._skills_guide = load_skills_guide(p.skills_guide_file)
-        self._script_skills_guide = load_script_skills_guide(p.butler_script_dir)
         self._agent_workspace_dir = p.agent_workspace_dir
         self._robot_limits = load_robot_limits(p.robot_limits_file)
         self._robot_limits_dict = load_limits_dict(p.robot_limits_file)
         self._troubleshooting_guide = load_troubleshooting_guide(p.troubleshooting_guide_file)
+
+        # 동료 메시지 인증/스코프. 토큰이 없으면 기존 동작(무검증)을 유지하되,
+        # 기동 시 경고해 노출된 상태를 운영자가 알 수 있게 한다.
+        from ..skills.cooperation_skill.peer_auth import parse_peer_skill_scope
+
+        self._peer_message_token = str(getattr(p, "peer_message_token", "") or "").strip()
+        self._remote_skill_scope, scope_error = parse_peer_skill_scope(
+            str(getattr(p, "remote_allowed_skills_by_peer_json", "") or "")
+        )
+        if scope_error:
+            raise ValueError(scope_error)
+        if not self._peer_message_token:
+            self.get_logger().warning(
+                "peer_message_token 이 설정되지 않아 동료 메시지 출처를 검증하지 않습니다. "
+                "여러 로봇이 같은 DDS 도메인을 쓰면 다른 노드가 peer_name 을 신고해 "
+                "협동 인박스에 메시지를 넣을 수 있습니다(GRPC_PEER_TOKEN)."
+            )
 
         # strict_config 모드: 필수 설정 파일이 지정되었으나 로드 실패한 경우 기동 중단
         if p.strict_config:
@@ -156,7 +173,7 @@ class AgentNode(Node, ExecutionMixin):
         self._llm: BaseLLMBridge | None = None
         self._mcp_manager = None
         setup_tf(self, p)
-        setup_last_pose_tracking(self)
+        setup_last_pose_tracking(self, p)
         setup_llm(self, p, qdrant_primary)
         self._planner = LLMPlanner(self)
         self._task_decomposer = TaskDecomposer(self)
@@ -457,6 +474,9 @@ class AgentNode(Node, ExecutionMixin):
         }
         if self._task_queue is not None:
             state_data["task_queue"] = self._task_queue.metrics.__dict__
+        # 지도 목표 관측: 로봇의 지도 프레임과 마지막 요청 기록(없으면 null).
+        state_data["navigation_frame"] = str(getattr(self, "_map_frame", "map") or "map")
+        state_data["map_navigation_request"] = map_navigation_request_snapshot(self)
         cooperation = self._cooperation_snapshot()
         if cooperation is not None:
             state_data["cooperation"] = cooperation
@@ -483,6 +503,42 @@ class AgentNode(Node, ExecutionMixin):
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warning(f"Cooperation snapshot failed: {exc}")
             return None
+
+    def _authorize_peer_message(self, peer_name: str, request, response) -> bool:
+        """동료 메시지 출처를 검증한다. 거부 시 ``response`` 를 채우고 False 를 돌려준다.
+
+        gRPC 계층은 peer 토큰을 검증하지만 이 ROS 서비스는 로컬 경로라 검증이 없었다.
+        같은 DDS 도메인의 다른 노드가 임의의 ``peer_name`` 을 신고해 협동 인박스에
+        메시지를 넣을 수 있으므로, 채널 노드가 주입한 공유 토큰을 확인한다.
+        """
+        from ..skills.cooperation_skill.peer_auth import verify_peer_message_token
+
+        supplied = str(getattr(request, "auth_token", "") or "")
+        allowed, reason = verify_peer_message_token(
+            expected_common=getattr(self, "_peer_message_token", ""),
+            peer_name=peer_name,
+            supplied=supplied,
+        )
+        if allowed:
+            return True
+
+        self.get_logger().warning(f"PeerMessage rejected: peer={peer_name.strip()} reason={reason}")
+        try:
+            from ..skills.cooperation_skill.journal import get_cooperation_journal
+
+            get_cooperation_journal().record(
+                "policy",
+                peer_id=peer_name.strip(),
+                details={"reason": reason, "unconfirmed": True},
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warning(f"Cooperation journal unavailable: {exc}")
+        response.success = False
+        response.error_message = (
+            "협동 메시지 인증에 실패했습니다. 채널 노드가 PeerMessage.auth_token 을 "
+            "전달하는지(peer_message_token 설정) 확인하세요."
+        )
+        return False
 
     def _handle_peer_message(self, request, response):
         """자율협동 — 동료 로봇이 보낸 대화 메시지를 협동 인박스로 전달한다.
@@ -525,6 +581,8 @@ class AgentNode(Node, ExecutionMixin):
                 self.get_logger().warning(f"Cooperation journal unavailable: {exc}")
             response.success = False
             response.error_message = "Maestro 관제 중에는 로봇 간 협동 메시지를 받지 않습니다."
+            return response
+        if not self._authorize_peer_message(peer_name, request, response):
             return response
 
         try:
@@ -681,6 +739,9 @@ def main() -> None:
 
     node._heartbeat_watchdog = HeartbeatWatchdog(
         timeout_sec=node._status_heartbeat_timeout_sec,
+        # use_sim_time 이면 시뮬레이터 시간으로 잰다(벽시계 사용 시 낮은 실시간
+        # 배율에서 정상 동작을 무음으로 오판해 프로세스를 종료한다).
+        clock=clock_for_node(node),
         recover=_recover_executor,
     )
     node._heartbeat_watchdog.start()
@@ -694,6 +755,8 @@ def main() -> None:
         if node._task_queue is not None:
             node._task_queue.stop()
         node._memory.flush()
+        # 종료 시 남은 trace 를 전송한다(실패해도 종료를 막지 않는다).
+        flush_tracing()
         if node._mcp_manager:
             node._mcp_manager.shutdown()
         node.destroy_node()

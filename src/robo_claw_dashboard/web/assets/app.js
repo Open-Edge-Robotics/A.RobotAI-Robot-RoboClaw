@@ -23,6 +23,8 @@
     offsetY: 0,
     poseMode: false,
     drag: null,
+    dragPointerId: null,
+    mapGoal: null,
     configRows: { agent: [], dashboard: [] },
     configLoaded: false,
     statusInFlight: false,
@@ -32,6 +34,8 @@
     currentScenario: null,
     customScenarioObj: null,
     scenarioPollTimer: null,
+    localization: null,
+    localizationInFlight: false,
   };
 
   function el(id) {
@@ -55,16 +59,6 @@
     return tokens.control;
   }
 
-  function escapeHtml(str) {
-    if (str == null) return "";
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-  }
-
   function authHeaders(token) {
     return token ? { [HEADER_TOKEN]: token } : {};
   }
@@ -75,7 +69,9 @@
       ...(options || {}),
     });
     if (resp.status === 401 || resp.status === 403) {
-      throw new Error("권한 없음: 토큰을 확인하세요. (" + resp.status + ")");
+      const err = new Error("권한 없음: 토큰을 확인하세요. (" + resp.status + ")");
+      err.status = resp.status;
+      throw err;
     }
     const data = await resp.json().catch(() => ({}));
     return { ok: resp.ok, status: resp.status, data };
@@ -102,63 +98,37 @@
     setText("agent-message", agent.message);
     setText("last-updated", snap.timestamp ? new Date(snap.timestamp).toLocaleTimeString() : "–");
     renderBattery(battery);
-    renderChips("sensor-health", Object.entries(snap.sensor_health || {}).map(([name, ok]) => ({
-      label: name,
-      ok: Boolean(ok),
-      text: ok ? "정상" : "미수신",
-    })));
-    renderChips("peers", (snap.peers || []).map((peer) => ({
-      label: peer.host ? peer.name + " (" + peer.host + ":" + peer.port + ")" : peer.name,
-      ok: Boolean(peer.connected),
-      text: peer.connected ? "연결됨" : "끊김",
-    })));
+    renderChips("sensor-health", RcSnapshotView.sensorChips(snap.sensor_health));
+    renderChips("peers", RcSnapshotView.peerChips(snap.peers));
 
     state.pose = localization.pose || null;
     renderPose();
     syncMap(localization.map || { available: false });
+    if (state.mapGoal) state.mapGoal.applySnapshot(snap);
+    // 지도 선택 패널은 pose/지도 목록을 같은 스냅샷 주기로 다시 그린다.
+    if (state.localization) state.localization.render();
     // 협동 패널은 같은 스냅샷(state.cooperation)만 소비한다(추가 HTTP/타이머 없음).
     if (state.cooperation) state.cooperation.applyStatus(snap);
   }
 
-  const STATE_BADGE_VARIANTS = {
-    IDLE: "text-bg-success",
-    THINKING: "text-bg-primary",
-    EXECUTING: "text-bg-warning",
-    WAITING: "text-bg-secondary",
-    ERROR: "text-bg-danger",
-  };
-
   function renderStateBadge(value) {
     const badge = el("state-badge");
     if (!badge) return;
-    const stateName = String(value || "UNKNOWN");
-    badge.textContent = stateName === "UNKNOWN" ? "–" : stateName;
-    badge.className =
-      "badge rounded-pill " + (STATE_BADGE_VARIANTS[stateName] || "text-bg-secondary");
+    badge.textContent = RcSnapshotView.stateBadgeText(value);
+    badge.className = RcSnapshotView.stateBadgeClassName(value);
   }
 
   function renderBattery(battery) {
-    const raw = battery.percentage;
-    const percent = typeof raw === "number" ? raw * (raw <= 1 ? 100 : 1) : parseFloat(raw);
     const fill = el("battery-fill");
     if (fill) {
-      const value = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+      const value = RcSnapshotView.batteryFillPercent(battery.percentage);
       fill.style.width = value + "%";
       fill.classList.toggle("bg-success", value >= 25);
       fill.classList.toggle("bg-danger", value < 25);
     }
-    setText(
-      "battery",
-      Number.isFinite(percent) ? percent.toFixed(0) + "%" : raw == null ? "–" : String(raw)
-    );
-    setText(
-      "battery-voltage",
-      typeof battery.voltage === "number" ? battery.voltage.toFixed(2) + " V" : battery.voltage
-    );
-    setText(
-      "battery-charging",
-      battery.is_charging == null ? "–" : battery.is_charging ? "충전 중" : "방전"
-    );
+    setText("battery", RcSnapshotView.batteryText(battery.percentage));
+    setText("battery-voltage", RcSnapshotView.batteryVoltageText(battery.voltage));
+    setText("battery-charging", RcSnapshotView.chargingText(battery.is_charging));
   }
 
   function renderChips(id, entries) {
@@ -205,6 +175,7 @@
       if (state.map) {
         state.map = null;
         state.mapStampNs = null;
+        if (state.mapGoal) state.mapGoal.applyMap(null);
         draw();
       }
       return;
@@ -236,7 +207,9 @@
         height: data.height,
         resolution: data.resolution,
         origin: data.origin || { x: 0, y: 0, yaw: 0 },
-        frameId: data.frame_id,
+        frameId: typeof data.frame_id === "string" ? data.frame_id : "",
+        topic: typeof data.topic === "string" ? data.topic : "",
+        geometryId: typeof data.geometry_id === "string" ? data.geometry_id : null,
         stampNs: data.stamp_ns,
         cells: decodeCells(data.data),
       };
@@ -247,6 +220,7 @@
           data.width + "×" + data.height + " · (" +
           data.origin.x.toFixed(2) + ", " + data.origin.y.toFixed(2) + ")"
       );
+      if (state.mapGoal) state.mapGoal.applyMap(state.map);
       draw();
     } catch (err) {
       if (result) {
@@ -360,9 +334,17 @@
 
     drawPose(ctx, map);
     if (state.drag) drawCandidate(ctx, map, state.drag);
+    if (state.mapGoal) {
+      state.mapGoal.drawOverlay(ctx, map, {
+        scale: state.scale,
+        offsetX: state.offsetX,
+        offsetY: state.offsetY,
+      });
+    }
   }
 
-  function drawArrow(ctx, px, py, yaw, color) {
+  function drawArrow(ctx, px, py, worldYaw, color, map) {
+    const yaw = map ? RcMapGeometry.headingToCanvas(map, worldYaw) : worldYaw;
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(-yaw);
@@ -386,7 +368,7 @@
     ctx.strokeStyle = "#4f9cff";
     ctx.lineWidth = 2;
     ctx.stroke();
-    drawArrow(ctx, point.x, point.y, pose.yaw, "#4f9cff");
+    drawArrow(ctx, point.x, point.y, pose.yaw, "#4f9cff", map);
   }
 
   function drawCandidate(ctx, map, candidate) {
@@ -396,7 +378,7 @@
     ctx.strokeStyle = "#3ecf7a";
     ctx.lineWidth = 2;
     ctx.stroke();
-    drawArrow(ctx, point.x, point.y, candidate.yaw, "#3ecf7a");
+    drawArrow(ctx, point.x, point.y, candidate.yaw, "#3ecf7a", map);
   }
 
   function eventToWorld(canvas, ev) {
@@ -417,6 +399,8 @@
     if (!canvas) return;
 
     modeButton.addEventListener("click", () => {
+      // 목표 선택 컨트롤러가 있으면 모드 전환(초기 위치/목표/보기)을 그쪽이 소유한다.
+      if (state.mapGoal) return;
       state.poseMode = !state.poseMode;
       state.drag = null;
       modeButton.classList.toggle("active", state.poseMode);
@@ -433,6 +417,7 @@
       if (!state.poseMode || !state.map) return;
       const world = eventToWorld(canvas, ev);
       state.drag = { x: world.x, y: world.y, yaw: 0 };
+      state.dragPointerId = ev.pointerId;
       canvas.setPointerCapture(ev.pointerId);
       draw();
     });
@@ -451,23 +436,39 @@
     canvas.addEventListener("pointerup", () => {
       if (!state.drag) return;
       const candidate = state.drag;
-      state.drag = null;
+      releaseDragCapture(canvas);
       draw();
       sendInitialPose(candidate);
     });
 
     canvas.addEventListener("pointercancel", () => {
-      state.drag = null;
+      releaseDragCapture(canvas);
       draw();
     });
+  }
+
+  function releaseDragCapture(canvas) {
+    if (state.dragPointerId != null && canvas && typeof canvas.releasePointerCapture === "function") {
+      try {
+        canvas.releasePointerCapture(state.dragPointerId);
+      } catch (err) {
+        // 이미 해제된 포인터는 무시한다.
+      }
+    }
+    state.dragPointerId = null;
+    state.drag = null;
   }
 
   async function sendInitialPose(candidate) {
     const result = el("map-result");
     const yawDeg = ((candidate.yaw * 180) / Math.PI).toFixed(1);
-    const label =
-      "초기 위치를 (" + candidate.x.toFixed(2) + ", " + candidate.y.toFixed(2) + "), " +
-      yawDeg + "° 로 설정할까요?";
+    const isLio = initialPoseSource() === "lio";
+    const poseText =
+      "(" + candidate.x.toFixed(2) + ", " + candidate.y.toFixed(2) + "), " + yawDeg + "°";
+    const label = isLio
+      ? "현재 지도 기준 초기 위치 시드를 " + poseText + " 로 보낼까요?\n" +
+        "위치추정을 다시 시작하므로 수 초 걸리고, 정합 결과로 좌표가 보정될 수 있습니다."
+      : "초기 위치를 " + poseText + " 로 설정할까요?";
     if (!window.confirm(label)) return;
 
     if (result) {
@@ -484,6 +485,19 @@
           result.className = "small mt-2 text-danger";
           result.textContent =
             "실패(" + status + "): " + (data.error || "초기 위치 설정 실패");
+        }
+        return;
+      }
+      if (status === 202 || data.pending) {
+        // CLOiD LIO 는 지도를 다시 적용하면서 /switch_mode 로 시드를 넘긴다(202).
+        // 접수는 적용 완료가 아니므로 지도 패널의 위치추정 상태로 확인하게 한다.
+        if (result) {
+          result.className = "small mt-2 text-success";
+          result.textContent =
+            "접수됨(202): " + (data.map ? "지도 '" + data.map + "' 기준, " : "") +
+            "(x=" + Number(data.x).toFixed(2) + ", y=" + Number(data.y).toFixed(2) +
+            "), " + data.yaw_deg + "° 시드로 위치추정을 다시 시작합니다. " +
+            "완료는 지도 패널의 위치추정 상태로 확인하세요.";
         }
         return;
       }
@@ -553,13 +567,6 @@
     }
   }
 
-  function formatConfigValue(value) {
-    if (value == null) return "–";
-    if (Array.isArray(value)) return value.join(", ");
-    if (typeof value === "boolean") return value ? "true" : "false";
-    return String(value);
-  }
-
   function renderConfigTable(id, rows) {
     const body = el(id);
     if (!body) return;
@@ -576,13 +583,13 @@
     }
     for (const row of rows) {
       const tr = document.createElement("tr");
-      tr.dataset.search = (row.name + " " + formatConfigValue(row.value)).toLowerCase();
+      tr.dataset.search = (row.name + " " + RcRenderUtils.formatConfigValue(row.value)).toLowerCase();
       if (row.source === "default") tr.classList.add("rc-default");
       const nameCell = document.createElement("td");
       nameCell.textContent = row.name;
       const valueCell = document.createElement("td");
       valueCell.className = row.secret ? "rc-secret" : "";
-      valueCell.textContent = formatConfigValue(row.value);
+      valueCell.textContent = RcRenderUtils.formatConfigValue(row.value);
       tr.append(nameCell, valueCell);
       body.appendChild(tr);
     }
@@ -600,6 +607,47 @@
   }
 
   // ---- 공통 --------------------------------------------------------------
+
+  async function refreshLocalization() {
+    if (!state.localization || state.localizationInFlight) return;
+    state.localizationInFlight = true;
+    try {
+      const { ok, data } = await fetchJson("/api/localization", loadTokens().readonly);
+      if (ok && data) {
+        state.localization.applySnapshot(data);
+        updatePoseModeHint();
+      }
+    } catch (_err) {
+      // 폴링 실패는 조용히 무시하고 이전 표시를 유지합니다.
+    } finally {
+      state.localizationInFlight = false;
+    }
+  }
+
+  // ---- 초기 위치 (로봇별 방식 차이) -------------------------------------
+  // CLOiD(LIO)는 현재 지도 + 시드로 /switch_mode 를 호출해 위치추정을 다시 시작하고(202),
+  // AMCL 로봇은 /initialpose 발행으로 끝난다(200). 서버가 보낸 initial_pose_source 로
+  // 문구와 확인 대화상자를 다르게 보여 준다.
+  function initialPoseSource() {
+    const panel = state.localization;
+    if (!panel || typeof panel.getState !== "function") return "";
+    const panelState = panel.getState() || {};
+    return panelState.initialPoseSource || "";
+  }
+
+  function updatePoseModeHint() {
+    const button = el("pose-mode");
+    if (!button) return;
+    const source = initialPoseSource();
+    if (source === "lio") {
+      button.title =
+        "지도에서 클릭해 현재 지도 기준 초기 위치 시드를 보냅니다(위치추정 재시작).";
+    } else if (source === "amcl") {
+      button.title = "지도에서 클릭해 AMCL 초기 위치를 설정합니다(파티클 재배치).";
+    } else {
+      button.title = "지도에서 클릭해 초기 위치를 설정합니다.";
+    }
+  }
 
   async function refreshStatus(token) {
     const node = el("connection");
@@ -642,6 +690,26 @@
     });
   }
 
+  function setupGoalPicker() {
+    if (!window.RcGoalPicker) return;
+    state.mapGoal = window.RcGoalPicker.mount({
+      document: document,
+      getControlToken: () => getControlToken(),
+      fetchJson: fetchJson,
+      canvas: () => el("map-canvas"),
+      draw: () => draw(),
+      onModeChange: (mode) => {
+        state.poseMode = mode === "initial_pose";
+        if (!state.poseMode) releaseDragCapture(el("map-canvas"));
+        const poseButton = el("pose-mode");
+        if (poseButton) poseButton.classList.toggle("active", state.poseMode);
+        const canvas = el("map-canvas");
+        if (canvas) canvas.classList.toggle("pose-mode", state.poseMode);
+        draw();
+      },
+    });
+  }
+
   function setupConfigPanel() {
     const refresh = el("config-refresh");
     const filter = el("config-filter");
@@ -649,34 +717,35 @@
     if (filter) filter.addEventListener("input", (ev) => applyConfigFilter(ev.target.value));
   }
 
+  // chat_view.js 가 없을 때(설치 누락/404) 화면에 남길 사유. 조용히 예외로 죽으면
+  // 사용자는 "전송이 아무 반응 없다"만 보게 되므로 원인과 조치를 함께 적는다.
+  const CHAT_MODULE_MISSING_TEXT =
+    "채팅 모듈(chat_view.js)을 불러오지 못했습니다. 대시보드 패키지를 다시 빌드한 뒤 새로고침하세요.";
+
   function setupChat() {
     const form = el("chat-form");
-    form.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const message = el("chat-input").value.trim();
-      const result = el("chat-result");
-      if (!message) return;
-      const token = loadTokens().control;
-      result.className = "small mt-2";
-      result.className = "small mt-2";
-      result.textContent = "전송 중…";
-      try {
-        const { ok, status, data } = await fetchJson("/api/chat", token, {
-          method: "POST",
-          body: JSON.stringify({ message }),
-        });
-        if (!ok) {
-          result.className = "small mt-2 text-danger";
-          result.textContent = "실패(" + status + "): " + (data.error || "요청 실패");
-          return;
-        }
-        result.className = "small mt-2 text-success";
-        result.textContent =
-          (data.success ? "성공: " : "실패: ") + (data.message || data.error || "완료");
-      } catch (err) {
+    const input = el("chat-input");
+    const result = el("chat-result");
+    if (!form || !input) return;
+    // 결과 대기 상한을 넘긴 응답(unknown)은 실패가 아니다. 에이전트가 계속 실행 중일
+    // 수 있으므로 상태·스킬·로그로 확인하라는 문구는 chat_view.js 가 만든다.
+    const view = window.RcChatView;
+    if (!view || typeof view.bindSubmit !== "function") {
+      if (result) {
         result.className = "small mt-2 text-danger";
-        result.textContent = "실패: " + err.message;
+        result.textContent = CHAT_MODULE_MISSING_TEXT;
       }
+      console.error("RcChatView 를 사용할 수 없습니다: /assets/chat_view.js 로드 실패");
+      return;
+    }
+    view.bindSubmit({
+      form: form,
+      input: input,
+      result: result,
+      sendButton: el("chat-send"),
+      fetchJson: fetchJson,
+      getControlToken: () => loadTokens().control,
+      url: "/api/chat",
     });
   }
 
@@ -696,6 +765,17 @@
     });
   }
 
+  function setupLocalization() {
+    if (!window.RcLocalization) return;
+    state.localization = window.RcLocalization.mount({
+      document: document,
+      fetchJson: fetchJson,
+      getControlToken: () => getControlToken(),
+      getPose: () => state.pose,
+      confirm: (message) => window.confirm(message),
+    });
+  }
+
   // ---- 테스트 시나리오 검증 패널 ------------------------------------------
 
   async function loadScenario(refresh) {
@@ -703,7 +783,7 @@
     const config = readScenarioConfigInputs();
     saveScenarioConfig(config);
 
-    if (refresh && !isScenarioConfigComplete(config)) {
+    if (refresh && !RcScenarioView.isScenarioConfigComplete(config)) {
       setScenarioWarning("AI Config 서버 URL·로봇 이름·환경을 먼저 입력하세요. (서버 설정)");
       return;
     }
@@ -717,12 +797,7 @@
         // 디바이스 토큰이 본문에 실리므로 쿼리가 아닌 POST body 로만 전송한다.
         url = "/api/scenarios/sync";
         options.method = "POST";
-        options.body = JSON.stringify({
-          config_server_url: config.url,
-          robot_name: config.robot,
-          environment: config.environment,
-          device_token: config.token,
-        });
+        options.body = JSON.stringify(RcScenarioView.scenarioSyncBody(config));
       }
       const { ok, status, data } = await fetchJson(url, token, options);
       if (!ok) {
@@ -742,21 +817,11 @@
   function renderScenario(data) {
     state.currentScenario = data.scenario || data;
     const source = data.source || state.currentScenario.source || "기본 내장";
-    const sourceLabel =
-      {
-        remote: "AI Config 서버",
-        cache: "로컬 캐시",
-        file: "시나리오 파일",
-        default: "내장 기본값",
-        custom: "커스텀 JSON",
-      }[source] || source;
+    const sourceLabel = RcScenarioView.sourceLabel(source);
     const stamp = new Date().toLocaleTimeString("ko-KR", { hour12: false });
     setText("scenario-source", "(" + sourceLabel + " · " + stamp + ")");
-    setText(
-      "scenario-title",
-      state.currentScenario.title || state.currentScenario.name || "테스트 시나리오"
-    );
-    setText("scenario-desc", state.currentScenario.description || "등록된 설명이 없습니다.");
+    setText("scenario-title", RcScenarioView.scenarioTitle(state.currentScenario));
+    setText("scenario-desc", RcScenarioView.scenarioDescription(state.currentScenario));
     setScenarioWarning(data.warning || "");
     renderScenarioTable(state.currentScenario.test_cases || []);
   }
@@ -785,22 +850,8 @@
     };
   }
 
-  function isScenarioConfigComplete(config) {
-    return Boolean(config.url && config.robot && config.environment);
-  }
-
   function loadScenarioConfig() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(SCENARIO_CONFIG_KEY) || "{}");
-      return {
-        url: String(parsed.url || ""),
-        robot: String(parsed.robot || ""),
-        environment: String(parsed.environment || ""),
-        token: String(parsed.token || ""),
-      };
-    } catch (_err) {
-      return { url: "", robot: "", environment: "", token: "" };
-    }
+    return RcScenarioView.parseScenarioConfig(localStorage.getItem(SCENARIO_CONFIG_KEY) || "{}");
   }
 
   function saveScenarioConfig(config) {
@@ -837,8 +888,7 @@
 
     if (!testCases || !testCases.length) {
       const tr = document.createElement("tr");
-      tr.innerHTML =
-        '<td colspan="7" class="text-center text-body-secondary py-3">등록된 테스트 케이스가 없습니다.</td>';
+      tr.innerHTML = RcScenarioView.emptyScenarioRowHtml();
       tbody.appendChild(tr);
       return;
     }
@@ -850,32 +900,7 @@
       const tr = document.createElement("tr");
       tr.id = "tc-row-" + tc.id;
       tr.dataset.tcId = tc.id;
-
-      let isChecked = tc.enabled !== false;
-      if (tc.type === "navigation" && !runNav) isChecked = false;
-      if (tc.type === "manipulation" && !runManip) isChecked = false;
-
-      const stepNum = tc.step != null ? escapeHtml(tc.step) : String(idx + 1);
-      const safeName = escapeHtml(tc.name || tc.id);
-      const safeId = escapeHtml(tc.id);
-      const safeType = escapeHtml(tc.type || "custom");
-
-      tr.innerHTML = `
-        <td class="text-center">
-          <input type="checkbox" class="form-check-input tc-check" data-id="${safeId}" data-type="${safeType}" ${isChecked ? "checked" : ""}>
-        </td>
-        <td class="text-body-secondary">${stepNum}</td>
-        <td>
-          <div class="d-flex flex-column">
-            <span class="fw-medium">${safeName}</span>
-            <small class="text-body-secondary font-monospace">${safeId}</small>
-          </div>
-        </td>
-        <td><span class="badge text-bg-dark border font-monospace">${safeType}</span></td>
-        <td id="tc-status-${safeId}"><span class="badge text-bg-secondary">PENDING</span></td>
-        <td id="tc-duration-${safeId}" class="font-monospace text-body-secondary">–</td>
-        <td><div class="rc-tc-detail" id="tc-detail-${safeId}">–</div></td>
-      `;
+      tr.innerHTML = RcScenarioView.scenarioRowHtml(tc, idx, runNav, runManip);
       tbody.appendChild(tr);
     });
   }
@@ -919,54 +944,13 @@
 
     const statusBanner = el("scenario-run-status");
     if (statusBanner) {
-      let stateLabel = runState;
-      let badgeVariant = "text-bg-secondary";
-      if (runState === "RUNNING") {
-        stateLabel = "실행 중";
-        badgeVariant = "text-bg-primary";
-      } else if (runState === "COMPLETED") {
-        stateLabel = "완료";
-        badgeVariant = "text-bg-success";
-      } else if (runState === "CANCELLED") {
-        stateLabel = "중단됨";
-        badgeVariant = "text-bg-warning";
-      } else if (runState === "FAILED") {
-        stateLabel = "실패";
-        badgeVariant = "text-bg-danger";
-      } else if (runState === "IDLE") {
-        stateLabel = "대기 중";
-        badgeVariant = "text-bg-secondary";
-      }
-
-      const summary = data.summary || {};
-      const total = summary.total != null ? summary.total : data.total_steps || 0;
-      const pass = summary.pass || 0;
-      const fail = summary.fail || 0;
-      const warn = summary.warning != null ? summary.warning : summary.warn || 0;
-      const skip = summary.skip || 0;
-
-      statusBanner.innerHTML = `
-        <span class="badge ${badgeVariant}">${stateLabel}</span>
-        <span class="ms-2">
-          PASS: <strong>${pass}</strong> · FAIL: <strong>${fail}</strong> · WARN: <strong>${warn}</strong> · SKIP: <strong>${skip}</strong>
-          ${total ? ` (총 ${total}개)` : ""}
-        </span>
-      `;
+      statusBanner.innerHTML = RcScenarioView.statusBannerHtml(data);
     }
 
     const progressFill = document.querySelector("#scenario-progress-bar .progress-fill");
     const progressLabel = document.querySelector("#scenario-progress-bar .progress-label");
     if (progressFill && progressLabel) {
-      let percent = 0;
-      if (data.progress_percent != null) {
-        percent = Math.min(100, Math.max(0, Math.round(data.progress_percent)));
-      } else if (data.total_steps > 0) {
-        const finished =
-          (data.summary
-            ? data.summary.pass + data.summary.fail + (data.summary.warning || 0) + data.summary.skip
-            : data.current_step) || 0;
-        percent = Math.min(100, Math.max(0, Math.round((finished / data.total_steps) * 100)));
-      }
+      const percent = RcScenarioView.progressPercent(data);
       progressFill.style.width = percent + "%";
       progressLabel.textContent = percent + "%";
     }
@@ -979,22 +963,15 @@
       const detailCell = el("tc-detail-" + res.id);
 
       if (statusCell) {
-        const s = (res.status || "PENDING").toUpperCase();
-        let badgeVariant = "text-bg-secondary";
-        if (s === "PASS") badgeVariant = "text-bg-success";
-        else if (s === "FAIL") badgeVariant = "text-bg-danger";
-        else if (s === "WARNING" || s === "WARN") badgeVariant = "text-bg-warning";
-        else if (s === "SKIP") badgeVariant = "text-bg-dark border";
-        else if (s === "RUNNING") badgeVariant = "text-bg-primary";
-        statusCell.innerHTML = `<span class="badge ${badgeVariant}">${escapeHtml(s)}</span>`;
+        statusCell.innerHTML = RcScenarioView.stepStatusHtml(res.status);
       }
 
       if (durationCell) {
-        durationCell.textContent = res.duration_ms != null ? res.duration_ms + " ms" : "–";
+        durationCell.textContent = RcScenarioView.durationText(res.duration_ms);
       }
 
       if (detailCell) {
-        detailCell.textContent = res.detail || "–";
+        detailCell.textContent = RcScenarioView.detailText(res.detail);
       }
     }
 
@@ -1038,7 +1015,7 @@
   function setupScenarios() {
     const storedConfig = loadScenarioConfig();
     applyScenarioConfigToInputs(storedConfig);
-    if (!isScenarioConfigComplete(storedConfig)) toggleScenarioConfigPanel(true);
+    if (!RcScenarioView.isScenarioConfigComplete(storedConfig)) toggleScenarioConfigPanel(true);
 
     const configToggle = el("scenario-config-toggle");
     if (configToggle) {
@@ -1191,6 +1168,7 @@
 
   function schedulePolling(token) {
     state.pollTimer = setTimeout(async () => {
+      await refreshLocalization();
       const nextDelay = await refreshStatus(token);
       state.pollDelay = nextDelay || STATUS_INTERVAL_MS;
       schedulePolling(token);
@@ -1199,6 +1177,7 @@
 
   function startPolling() {
     const tokens = loadTokens();
+    refreshLocalization();
     refreshStatus(tokens.readonly).then((delay) => {
       state.pollDelay = delay || STATUS_INTERVAL_MS;
       schedulePolling(tokens.readonly);
@@ -1211,13 +1190,15 @@
     setupTokens();
     setupConfigPanel();
     setupChat();
+    setupGoalPicker();
     setupMapInteraction();
     setupLogPanel();
     setupCooperationPanel();
+    setupLocalization();
     setupScenarios();
     // 저장된 서버 설정이 온전하면 첫 로드부터 원격 시나리오를 가져오고,
     // 아니면 내장 기본값을 보여준 뒤 설정 누락 사유를 경고로 안내한다.
-    loadScenario(isScenarioConfigComplete(readScenarioConfigInputs()));
+    loadScenario(RcScenarioView.isScenarioConfigComplete(readScenarioConfigInputs()));
     refreshScenarioStatus();
     startPolling();
     loadConfig().then(() => {

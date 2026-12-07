@@ -32,6 +32,7 @@ OpenClaw(Node.js AI 비서 플랫폼)의 ROS2 네이티브 버전.
 | `robo_claw_grpc`      | **Python** | `robo_mcp` 등 외부 시스템 연동용 `RosGrpc` 서비스(로봇 상태/내비게이션/매니퓰레이션/카메라/스킬 실행/태스크 실행 등). `robo_claw_channel`의 메신저 gRPC와는 별개 |
 | `robo_claw_bringup`   | Python     | 전체 시스템 및 시뮬레이션 통합 런처                                                                                                                              |
 | `robo_claw_vision`    | **C++**    | ONNX Runtime + YOLOv8 실시간 객체 인식, Detection2DArray 발행                                                                                                    |
+| `robo_claw_sim`       | **Python** | Gazebo 없는 전용 시뮬레이터 — 운동학 세계, 센서 합성, 시나리오 판정 |
 | `robo_claw_dashboard` | **Python** | 웹 대시보드 노드 — 상태·지도·로그·협동 타임라인 조회와 메시지 전송(기본 포트 9090)                                                                                             |
 | `robo_claw_cli`       | **Go**     | `rclaw` CLI — 설정 동기화, `run`/`launch`/`sim`, 진단, 시나리오 QA 자동화                                                                                        |
 
@@ -102,7 +103,7 @@ task unit-test
 ./rclaw run camera_topic:=/camera/color/image_raw
 
 # 6. 시뮬레이션 실행 (Nav2/AMCL 포함)
-./rclaw sim --nav2 sim_engine:=gz
+./rclaw sim --nav2
 
 # 7. 실행 프로세스 및 점유 포트 강제 정리
 ./rclaw kill
@@ -114,13 +115,11 @@ task unit-test
 
 ```bash
 # 1. 특정 로봇 설정으로 실행
-./scripts/run_robo_claw_docker.sh --robot-config butler
+./scripts/run_robo_claw_docker.sh --robot-config former
 
 # 2. 호스트의 설정(config) 폴더 마운트 (도커 재빌드 없이 설정 수정 가능)
 ./scripts/run_robo_claw_docker.sh --config-dir ./src/robo_claw_bringup/config
 
-# 3. Butler 전용 스크립트 폴더 마운트
-./scripts/run_robo_claw_docker.sh --butler-scripts /path/to/butler/scripts
 ```
 
 옵션 전체 목록과 상세 설명은 [docs/DOCKER_GUIDE.md](docs/DOCKER_GUIDE.md)를 참고하세요.
@@ -128,7 +127,6 @@ task unit-test
 환경 변수(`.env`)를 통해서도 경로를 고정할 수 있습니다:
 
 - `RC_CONFIG_DIR`: RoboClaw 설정 폴더 경로
-- `RC_BUTLER_SCRIPTS_DIR`: Butler 로봇 쉘 스크립트 폴더 경로
 - `RC_SKILLS_GUIDE_FILE`: 범용 스킬 가이드 파일 경로
 - `RC_ROBOT_LIMITS_FILE`: 로봇 구동 한계 스펙 파일 경로
 - `RC_TROUBLESHOOTING_GUIDE_FILE`: 장애 조치 가이드 파일 경로
@@ -151,8 +149,8 @@ task build
 ./rclaw config set server.host 10.0.0.1
 
 # 설정 서버 동기화 및 시나리오 테스트:
-./rclaw fetch butler office
-./rclaw test -r butler -e office
+./rclaw fetch former office
+./rclaw test -r former -e office
 
 # 설정 컨트랙트 검증:
 ./rclaw contract check
@@ -180,16 +178,22 @@ task build
 공통 contract release와 저장소별 lock/update 절차는 `rcf-config-contract` 저장소의
 `docs/RELEASE_WORKFLOW.md`(sibling clone 기준)를 참고하세요.
 
-## 🎮 시뮬레이션 (Gazebo)
+## 🎮 시뮬레이션
 
-ROS 배포판에 따라 최적화된 시뮬레이션 엔진을 자동으로 선택합니다.
+Gazebo 없이 도는 전용 시뮬레이터 `robo_claw_sim`을 제공합니다.
 
-- **Jazzy**: Gazebo Harmonic (Turtlebot4 기반)
-- **Humble**: Gazebo Classic (Turtlebot3 기반)
+- **시뮬레이터 엔진**: `--engine stub` (Gazebo 불필요)
+- **시뮬레이터 백엔드**: `kinematic`(기본, 외부 의존성 없음) · `mujoco`(선택, `uv sync --extra sim-mujoco`)
+
+Gazebo 경로(Harmonic/Turtlebot4, Classic/Turtlebot3)는 제거되었습니다.
 
 ```bash
 # 기본 시뮬레이션
 ./rclaw sim
+
+# Gazebo 없이 시나리오 검증
+./rclaw sim --engine stub \
+  --scenario src/robo_claw_sim/scenarios/navigate_basic.yaml
 
 # 내비게이션 및 AMCL(위치추정) 활성화
 ./rclaw sim --nav2
@@ -288,9 +292,9 @@ YOLOv8 ONNX 모델을 이용해 카메라 이미지에서 COCO 80종 물체를 �
 ### 모델 다운로드
 
 ```bash
-./download_model.sh        # yolov8n (기본, ~6MB, 가장 빠름)
-./download_model.sh s      # yolov8s (~22MB)
-./download_model.sh m      # yolov8m (~52MB)
+./scripts/download_model.sh        # yolov8n (기본, ~6MB, 가장 빠름)
+./scripts/download_model.sh s      # yolov8s (~22MB)
+./scripts/download_model.sh m      # yolov8m (~52MB)
 ```
 
 ### 비전 노드 활성화
@@ -428,11 +432,11 @@ README는 핵심 개요만 담고 있습니다. 기능별 상세 설정과 레�
 | 문서                                                                         | 내용                                                                      |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [docs/TECHNICAL_DOCUMENT.md](docs/TECHNICAL_DOCUMENT.md) | 제출용 통합 기술문서 — 구조·실행·안전·인지·통신·운영·검증 |
-| [docs/opencode/README.md](docs/opencode/README.md) | 패키지 책임, 요청 처리 경로, 메모리·제어 경계 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md)                                     | 운영 파라미터, 태스크 큐(순차 실행), MCP 서버 연동                        |
 | [docs/SKILLS.md](docs/SKILLS.md)                                             | 전체 스킬 레퍼런스                                                        |
 | [docs/SKILL_MANAGER_AND_TOOLS.md](docs/SKILL_MANAGER_AND_TOOLS.md)           | 아키텍처 Skill Manager(내장 스킬)·Tool(MCP 외부 도구) 구성                |
 | [docs/CONFIGURATION_GUIDE.md](docs/CONFIGURATION_GUIDE.md)                   | 설정 소유권, 실행 방식별 우선순위, AI Config Server profile               |
+| [docs/SIMULATION.md](docs/SIMULATION.md)                                     | Gazebo 없는 전용 시뮬레이터(시나리오·인터페이스·한계)                     |
 | [docs/RAG_AND_LEARNING.md](docs/RAG_AND_LEARNING.md)                         | RAG/Qdrant 설정, 스킬 자가 학습, 탐험 관찰 로깅                           |
 | [docs/ROBOT_CONFIG.md](docs/ROBOT_CONFIG.md)                                 | `ROBOT.md` 개성, `ROBOT_LIMITS.json`, 장애 조치 `TROUBLESHOOTING.md`      |
 | [docs/behavior-tree/README.md](docs/behavior-tree/README.md)                 | BT 엔진 코어, 자율행동/반응형 트리 전체 구조와 노드 카탈로그              |
@@ -442,8 +446,8 @@ README는 핵심 개요만 담고 있습니다. 기능별 상세 설정과 레�
 | [docs/MANIPULATION.md](docs/MANIPULATION.md)                                 | MoveIt 기반 매니퓰레이션 설정, Stretch3 백엔드                            |
 | [docs/HTTP_API.md](docs/HTTP_API.md)                                         | HTTP API 전체 레퍼런스                                                    |
 | [docs/MESSENGER_GUIDE.md](docs/MESSENGER_GUIDE.md)                           | Discord/Slack/Telegram 연동 가이드                                        |
-| [docs/DASHBOARD.md](docs/DASHBOARD.md)                                       | 웹 대시보드(`robo_claw_dashboard`) 상태·협동 관측·메시지 전송                  |
-| [docs/LANGSMITH_INTEGRATION.md](docs/LANGSMITH_INTEGRATION.md)               | LangSmith LLM 트레이싱/모니터링 활성화                                    |
+| [docs/DASHBOARD.md](docs/DASHBOARD.md)                                       | 웹 대시보드(`robo_claw_dashboard`) 상태·협동 관측·지도 이동 메시지                  |
+| [docs/LLM_TRACING.md](docs/LLM_TRACING.md)                                   | LLM 트레이싱/모니터링(LangSmith + Langfuse) 활성화                        |
 | [docs/SYSTEM1_FAST_ROUTER.md](docs/SYSTEM1_FAST_ROUTER.md)                   | System 1 Fast Router(Laya) 설정·환경변수·운영 가이드                      |
 | [docs/SYSTEM1_LAYA_DOCKER.md](docs/SYSTEM1_LAYA_DOCKER.md)                   | Laya 서버 Docker 실행(같은 호스트 AGX Orin / 다른 호스트 엣지 서버)       |
 | [docs/SYSTEM1_ELIGIBILITY_GATE.md](docs/SYSTEM1_ELIGIBILITY_GATE.md)         | 복합 명령 하위 단계의 사전 라우팅 적격성 판정(Eligibility Gate)           |
@@ -453,13 +457,12 @@ README는 핵심 개요만 담고 있습니다. 기능별 상세 설정과 레�
 | [docs/STRETCH3_TEST_GUIDE.md](docs/STRETCH3_TEST_GUIDE.md)                   | Stretch3 실기 매니퓰레이션 테스트 절차                                    |
 | [docs/DUAL_CAMERA_GRASP.md](docs/DUAL_CAMERA_GRASP.md)                       | 헤드 카메라 병용 파지(서보 + ArUco 차분 보정) 설계·튜닝                   |
 | [docs/HEAD_CAMERA_UPRIGHT_ROTATION.md](docs/HEAD_CAMERA_UPRIGHT_ROTATION.md) | 헤드 카메라 세로 마운트 회전 보정                                         |
-| [docs/CLOiD_GUIDE.md](docs/CLOiD_GUIDE.md)                                   | CLOi 플랫폼 서비스 구동(submodule) 가이드                                 |
-| [docs/TOFU_ETHERCAT_LICENSE.md](docs/TOFU_ETHERCAT_LICENSE.md)               | CLOiD EtherCAT 라이선스 시간 제한·관절 제어 중단 진단                      |
+| [docs/CLOiD_GUIDE.md](docs/CLOiD_GUIDE.md)                                   | CLOi 플랫폼 서비스·프로필·EtherCAT 상태 점검 가이드                       |
 | [docs/PROMPT_TOKEN_COUNT.md](docs/PROMPT_TOKEN_COUNT.md)                     | 프롬프트 토큰 수 측정(`count_prompt_tokens.py`)·`num_ctx` 산정            |
 | [docs/AI_CONFIG_VIEWER.md](docs/AI_CONFIG_VIEWER.md)                         | AI Config 활성 설정의 LLM·임베딩 하이퍼파라미터 조회(`show_ai_config.py`) |
 | [docs/RESET_ROBOT_STATE.md](docs/RESET_ROBOT_STATE.md)                       | 호스트 SSH 로봇 상태 초기화(`reset_robot_state.sh`)                       |
 | [docs/RESET_ROBOT_STATE_SERVER_DB.md](docs/RESET_ROBOT_STATE_SERVER_DB.md)   | 로봇 상태 + 벡터 DB 완전 초기화(`reset_robot_state_server_db.sh`)         |
-| [docs/ISSUE_DOMAIN.md](docs/ISSUE_DOMAIN.md)                                 | 미해결: 두 로봇·NERO 팔이 같은 DDS 도메인을 써서 생기는 그래프 혼선       |
+| [docs/SYSTEM1_LAYA_REQUEST_FLOW_ANALYSIS.md](docs/SYSTEM1_LAYA_REQUEST_FLOW_ANALYSIS.md) | 사용자 요청이 규칙·Laya 사전 라우터와 System 2를 거치는 처리 흐름 |
 | [CHANGE_LOG.md](CHANGE_LOG.md)                                               | 전체 변경 이력 — RAG 위치 지식 개선(P1~P5) 상세는 부록                    |
 | [former/FORMER_GUIDE.md](former/FORMER_GUIDE.md)                             | Former 로봇 구동(SLAM/Nav2) 및 에이전트 연동                              |
 | [cloid/motion_list/MOTION_CATALOG.md](cloid/motion_list/MOTION_CATALOG.md)    | CLOi 모션 카탈로그(83개): 카테고리·id·선행 모션                            |

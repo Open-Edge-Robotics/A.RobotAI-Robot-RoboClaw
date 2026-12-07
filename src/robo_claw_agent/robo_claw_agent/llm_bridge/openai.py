@@ -1,7 +1,7 @@
 import logging
 import os
 
-from ..tracing import traceable, wrap_openai_client
+from ..tracing import record_generation_usage, traceable, wrap_openai_client
 from .base import (
     DEFAULT_TIMEOUT_SEC,
     BaseLLMBridge,
@@ -61,9 +61,7 @@ class OpenAIBridge(BaseLLMBridge):
     def chat(self, messages, system_prompt=None, **kwargs):
         # Ollama의 호출별 thinking 옵션은 OpenAI API로 전달하지 않습니다.
         kwargs.pop("think", None)
-        payload = (
-            [{"role": "system", "content": system_prompt}] if system_prompt else []
-        )
+        payload = [{"role": "system", "content": system_prompt}] if system_prompt else []
         payload.extend(messages)
         if "max_tokens" in kwargs:
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
@@ -75,6 +73,7 @@ class OpenAIBridge(BaseLLMBridge):
             messages=payload,
             **kwargs,
         )
+        record_generation_usage(resp)
         content = openai_message_to_text(resp.choices[0].message)
         logger.debug("OpenAI response: %s", content)
         return content
@@ -86,9 +85,7 @@ class OpenAIBridge(BaseLLMBridge):
     @traceable(name="OpenAIBridge.chat_with_tools")
     def chat_with_tools(self, messages, system_prompt=None, tools=None, **kwargs) -> ToolTurn:
         """도구 목록을 전달해 호출 요청을 받고, 호출 목록을 구조화해 반환한다."""
-        payload = (
-            [{"role": "system", "content": system_prompt}] if system_prompt else []
-        )
+        payload = [{"role": "system", "content": system_prompt}] if system_prompt else []
         payload.extend(messages)
         if "max_tokens" in kwargs:
             kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
@@ -101,6 +98,7 @@ class OpenAIBridge(BaseLLMBridge):
             tools=list(tools or []),
             **kwargs,
         )
+        record_generation_usage(resp)
         message = resp.choices[0].message
         content = message.content or ""
         tool_calls = [
@@ -119,6 +117,7 @@ class OpenAIBridge(BaseLLMBridge):
     def embed(self, text: str) -> list[float]:
         client = self._get_client()
         resp = client.embeddings.create(input=[text], model=self._embedding_model)
+        record_generation_usage(resp)
         return resp.data[0].embedding
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
@@ -142,15 +141,14 @@ class OpenAIBridge(BaseLLMBridge):
                         {"type": "text", "text": prompt},
                         {
                             "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{image_base64}"
-                            },
+                            "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"},
                         },
                     ],
                 }
             ],
             max_completion_tokens=1500,
         )
+        record_generation_usage(resp)
         content = resp.choices[0].message.content or ""
         logger.debug("OpenAI image analysis response: %s", content)
         return content

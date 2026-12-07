@@ -7,7 +7,7 @@ rclpy / ROS 메시지 import 금지. backend protocol 을 통해 실제 ROS 어�
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -21,16 +21,24 @@ from ..domain.cooperation import (
 from ..domain.localization import (
     INITIAL_POSE_COVARIANCE,
     build_initial_pose,
+    ensure_geometry_id,
     unavailable_map,
     unavailable_pose,
     validate_initial_pose,
 )
+from ..domain.localization_mode import MODE_MAPPING
 from ..domain.logs import format_log_jsonl, format_log_text, unavailable_logs
+from ..domain.map_goal import agent_identity_from_state_json
 from ..domain.peers import normalize_peers
 from ..domain.validation import validate_chat_message
+from .localization_switch import LocalizationSwitchService
+from .map_goal import MapGoalService
 from .scenario_runner import ScenarioConfig, ScenarioRunnerService
 
 logger = logging.getLogger(__name__)
+
+#: 지도 목표 제출 시 재사용하는 에이전트 신원 캐시 유효 시간(초).
+AGENT_IDENTITY_TTL_SEC = 15.0
 
 
 class DashboardBackend(Protocol):
@@ -49,13 +57,29 @@ class DashboardBackend(Protocol):
 
     def list_peers(self) -> list[dict[str, Any]]: ...
 
-    def send_chat(self, message: str) -> dict[str, Any]: ...
+    def send_chat(
+        self,
+        message: str,
+        *,
+        context_json: str | None = None,
+        timeout_sec: float | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]: ...
 
     def latest_map(self) -> dict[str, Any]: ...
 
     def latest_pose(self) -> dict[str, Any]: ...
 
     def set_initial_pose(self, pose: dict[str, Any]) -> dict[str, Any]: ...
+
+    def initial_pose_semantics(self) -> str: ...
+
+    def latest_lio_status(self) -> dict[str, Any] | None: ...
+
+    def localization_control_available(self) -> dict[str, Any]: ...
+
+    def switch_localization_map(self, plan: dict[str, Any]) -> dict[str, Any]: ...
 
     def describe_config(self) -> dict[str, Any] | None: ...
 
@@ -78,11 +102,35 @@ class DashboardService:
         scenario_runner: ScenarioRunnerService | None = None,
         scenario_config: ScenarioConfig | None = None,
         monotonic: Callable[[], float] | None = None,
+        wall_clock: Callable[[], float] | None = None,
+        map_goals: MapGoalService | None = None,
+        localization: LocalizationSwitchService | None = None,
+        initialpose_covariance: float = INITIAL_POSE_COVARIANCE,
+        localization_map_names: Sequence[str] = (),
+        localization_map_root: str = "/ws/maps",
+        switch_mode_timeout_sec: float = 200.0,
     ) -> None:
         self._backend = backend
         self._scenario_runner = scenario_runner or ScenarioRunnerService(backend, scenario_config)
         self._monotonic = monotonic or time.monotonic
         self._cooperation_cache: dict[str, Any] | None = None
+        #: (monotonic, 신원/진행 기록) — 15초가 지난 에이전트 신원은 재사용하지 않는다.
+        self._agent_identity_cache: tuple[float, dict[str, Any]] | None = None
+        self._map_goals = map_goals or MapGoalService(
+            backend,
+            map_snapshot=self._latest_map,
+            agent_identity=self._agent_identity,
+            wall_clock=wall_clock,
+        )
+        # 지도 선택/위치추정 모드 전환(CLOiD /switch_mode). 맵 이름 목록은 노드가 주입한다.
+        self._localization = localization or LocalizationSwitchService(
+            backend,
+            map_names=localization_map_names,
+            map_root=localization_map_root,
+            timeout_sec=switch_mode_timeout_sec,
+            holds_lease=self._map_goals.holds_lease,
+        )
+        self._initialpose_covariance = self._validate_covariance(initialpose_covariance)
         self._cooperation_cached_at = 0.0
         #: ThreadingHTTPServer 는 요청마다 스레드로 status/cooperation 을 동시에 부른다.
         #: (payload, cached_at) 을 한 쌍으로 읽고 써서 서로 다른 스냅샷이 섞이지 않게 한다.
@@ -130,6 +178,8 @@ class DashboardService:
             state = {}
             snapshot["state"] = state
         state["cooperation"] = self._store_cooperation(state)
+        # 지도 선택 목표 진행 상태는 같은 /api/status 폴링 응답에 싣는다(추가 타이머 없음).
+        snapshot["navigation_request"] = self._map_goals.status_record(state)
         return snapshot
 
     def cooperation_snapshot(
@@ -178,6 +228,32 @@ class DashboardService:
         """지도 셀 데이터를 포함한 스냅샷을 반환한다(미수신 시 available=false)."""
         return self._latest_map()
 
+    def submit_map_goal(self, payload: Any) -> dict[str, Any]:
+        """지도 선택 목표를 검증/접수한다. HTTP 코드가 담긴 dict 를 돌려준다."""
+        return self._map_goals.submit(payload)
+
+    def shutdown(self) -> None:
+        """진행 중인 지도 목표/지도 전환 워커를 정리한다."""
+        self._map_goals.shutdown()
+        self._localization.shutdown()
+
+    def localization_snapshot(self) -> dict[str, Any]:
+        """LIO 상태·지도 목록·제어 가능 여부·마지막 지도 전환 기록을 반환한다.
+
+        `initial_pose_source`(`lio`|`amcl`)를 함께 실어 보내, 웹 UI 가 로봇에 맞는 초기 위치
+        흐름만 보여 줄 수 있게 한다(AMCL 로봇에는 LIO 지도 카드를 숨김).
+        """
+        snapshot = self._localization.snapshot()
+        if isinstance(snapshot, dict):
+            snapshot["initial_pose_source"] = (
+                "lio" if self._initial_pose_semantics() == "lio" else "amcl"
+            )
+        return snapshot
+
+    def switch_localization_map(self, payload: Any) -> dict[str, Any]:
+        """지도 선택/위치추정 모드 전환을 접수한다. HTTP 코드가 담긴 dict 를 돌려준다."""
+        return self._localization.submit(payload)
+
     def logs_snapshot(
         self,
         *,
@@ -219,7 +295,35 @@ class DashboardService:
         return "text/plain; charset=utf-8", format_log_text(entries, header=header)
 
     def set_initial_pose(self, payload: Any) -> dict[str, Any]:
-        """AMCL 초기 위치를 설정한다. 검증 실패는 발행 전에 거부한다."""
+        """초기 위치를 설정한다. 검증 실패는 발행 전에 거부한다.
+
+        로봇 종류에 따라 적용 경로가 다르다(backend 의 ``initial_pose_semantics``).
+
+        * ``lio`` — CLOiD LIO. `/initialpose` 토픽은 `relocalizing_pose` 상태만 남기고
+          재위치추정을 끝내지 않으므로(실기 확인) 현재 지도를 다시 적용하면서
+          `/switch_mode` 로 시드를 넘긴다(202 접수).
+        * 그 외(AMCL) — 지금까지처럼 `/initialpose` 를 발행한다.
+        """
+        # 대시보드 재시작 후에도 에이전트 측 진행/미확인 기록을 lease 로 채택하고,
+        # matching terminal 이 관측될 때만 해제한다(사라진 캐시로 자동 해제 금지).
+        identity = self._agent_identity()
+        self._map_goals.observe_agent_record(
+            identity.get("map_navigation_request") if isinstance(identity, Mapping) else None
+        )
+        if self._map_goals.holds_lease():
+            # 이동 중 재위치추정은 실제 주행과 어긋난 좌표를 만들 수 있어 막는다.
+            return {
+                "success": False,
+                "error": (
+                    "지도 목표 이동이 진행 중이거나 결과를 확인하지 못했습니다. "
+                    "이동이 끝난 뒤 초기 위치를 변경하세요."
+                ),
+            }
+        mode_error = self._initial_pose_mode_error()
+        if mode_error:
+            # CLOiD LIO 는 localization 모드에서만 /initialpose 를 소비한다.
+            # 매핑 중 발행은 조용히 무시되므로 발행 전에 거부한다.
+            return {"success": False, "error": mode_error}
         map_snapshot = self._latest_map()
         ok, error, pose = validate_initial_pose(payload, map_meta=map_snapshot)
         if not ok:
@@ -232,11 +336,13 @@ class DashboardService:
             }
 
         assert pose is not None  # validate_initial_pose 성공 시 항상 dict
+        if self._initial_pose_semantics() == "lio":
+            return self._seed_initial_pose_via_lio(pose)
         message = build_initial_pose(
             x=pose["x"],
             y=pose["y"],
             yaw=pose["yaw"],
-            covariance=INITIAL_POSE_COVARIANCE,
+            covariance=self._initialpose_covariance,
             frame_id=pose["frame_id"],
         )
         try:
@@ -259,6 +365,70 @@ class DashboardService:
         return payload_out
 
     # ---- 내부 헬퍼 ---------------------------------------------------------
+    @staticmethod
+    def _validate_covariance(value: Any) -> float:
+        """초기 위치 공분산 파라미터를 검증한다(잘못된 값은 기본값 유지)."""
+        try:
+            covariance = float(value)
+        except (TypeError, ValueError):
+            return INITIAL_POSE_COVARIANCE
+        if not covariance > 0.0 or covariance != covariance or covariance == float("inf"):
+            logger.warning(
+                "initialpose_covariance 값이 올바르지 않아 기본값을 사용합니다: %s", value
+            )
+            return INITIAL_POSE_COVARIANCE
+        return covariance
+
+    def _seed_initial_pose_via_lio(self, pose: dict[str, Any]) -> dict[str, Any]:
+        """CLOiD LIO 에 초기 위치 시드를 `/switch_mode` 로 넘기고 202 접수를 돌려준다."""
+        result = self._localization.submit_initial_pose(
+            {"x": pose["x"], "y": pose["y"], "yaw": pose["yaw"]}
+        )
+        if not result.get("success"):
+            return result
+        request = result.get("request") if isinstance(result.get("request"), dict) else {}
+        return {
+            **result,
+            "pending": True,
+            "frame_id": pose["frame_id"],
+            "x": pose["x"],
+            "y": pose["y"],
+            "yaw": pose["yaw"],
+            "yaw_deg": round(pose["yaw"] * 180.0 / 3.141592653589793, 1),
+            "map": request.get("map") or result.get("map"),
+        }
+
+    def _initial_pose_semantics(self) -> str:
+        """초기 위치 적용 경로를 판단한다(`lio` = /switch_mode 시드, `topic` = /initialpose)."""
+        fetch = getattr(self._backend, "initial_pose_semantics", None)
+        if fetch is None:
+            return "topic"
+        try:
+            semantics = str(fetch() or "")
+        except Exception:  # noqa: BLE001 - 판단 실패는 기존 경로(토픽)로 처리한다
+            logger.debug("initial_pose_semantics failed", exc_info=True)
+            return "topic"
+        return "lio" if semantics == "lio" else "topic"
+
+    def _initial_pose_mode_error(self) -> str | None:
+        """매핑 모드에서 초기 위치를 설정하려 할 때의 거부 사유를 만든다."""
+        fetch = getattr(self._backend, "latest_lio_status", None)
+        if fetch is None:
+            return None
+        try:
+            status = fetch()
+        except Exception:  # noqa: BLE001 - 상태 조회 실패로 초기 위치 기능을 막지 않는다
+            logger.debug("latest_lio_status failed", exc_info=True)
+            return None
+        if not isinstance(status, dict):
+            return None
+        if str(status.get("mode") or "") != MODE_MAPPING:
+            return None
+        return (
+            "로봇이 매핑(SLAM) 모드입니다. 지도를 적용해 위치추정 모드로 전환한 뒤 "
+            "초기 위치를 설정하세요."
+        )
+
     def _store_cooperation(self, state: Any) -> dict[str, Any]:
         raw = state.get("cooperation") if isinstance(state, dict) else None
         journal = normalize_cooperation(raw)
@@ -277,7 +447,25 @@ class DashboardService:
         except Exception:  # noqa: BLE001 - 지도 미수신은 정상 상태
             logger.debug("latest_map failed", exc_info=True)
             return unavailable_map()
-        return snapshot if isinstance(snapshot, dict) else unavailable_map()
+        if not isinstance(snapshot, dict):
+            return unavailable_map()
+        return ensure_geometry_id(snapshot)
+
+    def _agent_identity(self) -> dict[str, Any] | None:
+        """제출 시점의 에이전트 로봇 ID/주행 프레임을 15초 이내 값으로만 사용한다."""
+        now = self._monotonic()
+        cached = self._agent_identity_cache
+        if cached is not None and now - cached[0] <= AGENT_IDENTITY_TTL_SEC:
+            return dict(cached[1])
+        try:
+            parsed = agent_identity_from_state_json(self._backend.query_state())
+        except Exception:  # noqa: BLE001 - QueryState 실패는 미확인 상태
+            logger.debug("agent identity query failed", exc_info=True)
+            parsed = None
+        if parsed is None:
+            return None
+        self._agent_identity_cache = (now, parsed)
+        return dict(parsed)
 
     def _latest_pose(self) -> dict[str, Any]:
         try:
@@ -308,6 +496,10 @@ class DashboardService:
             "message": str(result.get("message") or result.get("error") or "완료"),
             "skill_results": list(result.get("skill_results") or []),
         }
+        if result.get("unknown") and not success:
+            # 결과 대기 상한을 넘겨 돌아온 응답이다. goal 은 취소되지 않았으므로
+            # 에이전트가 계속 실행 중일 수 있다 — 화면이 "실패"로 단정하지 않게 표시한다.
+            payload["unknown"] = True
         if not success:
             payload["error"] = str(result.get("error") or result.get("message") or "명령 처리 실패")
         return payload

@@ -58,11 +58,12 @@ robo_claw_agent_node:
 로봇 설정의 토픽을 gRPC 지도 구독에도 전달합니다. 별도 `RC_MAP_TOPIC` 환경변수나
 공통 runtime contract 변경은 필요하지 않습니다.
 
-`map_is_static`의 기본값은 `true`입니다. 정적 지도는 transient-local로 받은
-오래된 latched 샘플을 허용합니다. `false`인 갱신형 지도는 durability와 관계없이
-메시지 시각과 캐시 수신 시각에 10초 freshness 상한을 적용합니다. volatile 샘플은
-정적 설정에서도 같은 상한을 적용합니다. stamp가 없거나 0이면 수신 시각으로 캐시
-수명을 제한합니다. 토픽을 명시적으로 바꿔도 정적·갱신형 정책은 노드 설정을 따릅니다.
+transient-local(latched) 지도는 stamp와 관계없이 "마지막으로 발행된 맵"으로 항상
+수용합니다. CLOiD `/lio/grid_map`처럼 1회 발행 뒤 stamp가 갱신되지 않는 맵도
+차단하지 않습니다. 10초 freshness 상한은 volatile(실시간 스트림) 샘플에만 적용하며
+수신 캐시 나이와 `header.stamp` 나이를 함께 검사합니다. `map_is_static` 파라미터는
+선언·문서화를 유지하되 freshness 게이트에는 관여하지 않습니다. 맵 나이는
+`capture_map`·`get_map_visual`의 `map_metadata.map_age_sec`으로 보고합니다.
 
 선택한 토픽을 수신하지 못하면 다른 지도로 자동 전환하지 않습니다. 지도 메시지의
 `frame_id`는 `map_frame`과 일치해야 하며, 불일치 시 분석·탐색·양보 후보 계산을
@@ -125,18 +126,18 @@ HTTP 토큰 등 매핑 테이블의 값은 `.env`에서 읽으며, 셸의 `expor
 ### 2. 중앙 설정: RoboClaw CLI (`rclaw`)
 
 ```bash
-./rclaw fetch butler office
-./rclaw config-doctor butler office
-./rclaw config-effective butler office
-./rclaw launch butler office --dry-run
-./rclaw launch butler office
+./rclaw fetch former office
+./rclaw config-doctor former office
+./rclaw config-effective former office
+./rclaw launch former office --dry-run
+./rclaw launch former office
 ```
 
 Docker 실행:
 
 ```bash
-./rclaw launch butler office --docker --dry-run
-./rclaw launch butler office --docker --pull --image-tag 20260910
+./rclaw launch former office --docker --dry-run
+./rclaw launch former office --docker --pull --image-tag 20260910
 ```
 
 `fetch`는 v2 manifest를 먼저 확인하고 manifest의 `config`를 `config.json`의
@@ -182,10 +183,10 @@ Docker 실행:
 
 ```bash
 # 기동 없이 캐시된 설정의 요약만 다시 확인
-./rclaw config-summary butler office
+./rclaw config-summary former office
 
 # 요약 출력을 생략하고 기동
-./rclaw launch butler office --no-config-summary
+./rclaw launch former office --no-config-summary
 ```
 
 #### 로봇 없이 gRPC와 LLM을 실행합니다
@@ -343,7 +344,7 @@ token이 없으면 RoboMessenger는 loopback에만 bind됩니다. 원격 peer를
 ### 서버 설정을 가져오지 못함
 
 ```bash
-./rclaw config-doctor butler office
+./rclaw config-doctor former office
 ```
 
 - HTTPS 인증서와 server host/port 확인
@@ -354,8 +355,8 @@ token이 없으면 RoboMessenger는 loopback에만 bind됩니다. 원격 peer를
 ### 설정값이 기대와 다름
 
 ```bash
-./rclaw config-effective butler office
-./rclaw launch butler office --dry-run
+./rclaw config-effective former office
+./rclaw launch former office --dry-run
 ```
 
 `.env`가 `config.json`보다 우선된 값인지, robot YAML이 launch override로
@@ -492,7 +493,7 @@ ROS distro, DDS, 모델 저장 경로, workspace, Docker mount처럼 로봇 호�
 
 - `.env.example`
 - `robo_claw_cli/launcher/docker.go`
-- `sim/humble/env.sh` 또는 `sim/jazzy/env.sh`
+- `.env.example`, `robo_claw_cli/launcher/dds.go`(시뮬 도메인/ DDS)
 
 ### 필수 테스트
 

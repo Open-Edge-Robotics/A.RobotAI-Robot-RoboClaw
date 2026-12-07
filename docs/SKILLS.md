@@ -1,6 +1,10 @@
 # 스킬 레퍼런스
 
-현재 소스에 등록된 스킬 전체 목록입니다. `Public` 스킬은 LLM 프롬프트에 노출되며, `Internal` 스킬은 상위 시퀀스가 사용하는 내부 서브루틴입니다. `stretch` 표시는 Stretch3 조작 백엔드가 필요한 스킬입니다.
+현재 소스에 정의된 스킬 카탈로그입니다. 이는 모든 실행 환경에서 동시에 등록된다는 뜻은
+아닙니다. `Public` 스킬은 LLM 프롬프트에 노출될 수 있으며, `Internal` 스킬은 상위
+시퀀스가 사용하는 내부 서브루틴입니다. 런타임 등록은 백엔드·기능 플래그·Maestro 모드와
+로봇별 allowlist에 따라 달라집니다. `stretch` 표시는 Stretch3 조작 백엔드가 필요한
+스킬입니다.
 
 ## 실행 결과와 안전 계약
 
@@ -23,13 +27,25 @@
 임의 스크립트·현재 위치 조회·외부 플러그인은 대체합니다. 자세한 실행 방법은
 [설정 가이드](CONFIGURATION_GUIDE.md#로봇-없이-grpc와-llm을-실행합니다)를 참고합니다.
 
-### 자율협동 관측
+### 협동·정리 관측
 
 `autonomous_cooperate`는 송수신·판단·로컬 정책·실행 결과를 상관 ID와 함께 기록합니다.
+`tidy_home`의 단발 정리와 `cleanup_demo`의 시연도 같은 패널에 단계별로 표시합니다.
+예를 들어 `거실 정리해줘`의 이동·관찰·위임 대기·모션 요청 응답을 확인할 수 있습니다.
+시연의 `motion_requested`는 요청 수락이며 실제 정리나 모션 완료를 뜻하지 않습니다.
 대시보드의 협동 패널에서 메시지 방향과 작업 상태를 확인할 수 있습니다. 송신 큐 등록은
 상대 수신이나 성공을 의미하지 않으며, `stop_autonomous_cooperate`는 상대 작업 취소를
 보장하지 않습니다. 기존 실행 권한과 스킬 입력 스키마는 유지합니다. 자세한 보관 범위와
 배포 절차는 [협동 기록 안내](PEER_COLLABORATION.md#협동-이벤트와-상세-로그)를 참고합니다.
+
+### 지도 선택 이동 메시지
+
+대시보드의 지도 목표 선택은 `navigate_to`를 직접 호출하지 않고 좌표를 포함한
+메시지와 검증용 컨텍스트를 기존 플래너에 전달합니다. 지도 목표와 다른 좌표·프레임·
+장소명 또는 요청하지 않은 이동·조작은 실행 전에 거부합니다. 기존 주행 안전
+선행 절차와 Nav2 경로 검증은 유지하며, 메시지 접수를 도착으로 보고하지 않습니다.
+일반 `navigate_to` 입력 스키마는 그대로 유지합니다. 자세한 사용 방법은
+[대시보드 지도 이동 안내](DASHBOARD.md#지도-목표-선택과-이동-메시지)를 참고합니다.
 
 ### 지도 입력과 이미지 전송
 
@@ -45,7 +61,7 @@
 전송하지 않습니다. 수신 timeout 때 다른 토픽으로 자동 전환하지 않습니다.
 
 자율 행동과 양보 후보 계산도 로봇의 지도 토픽과 freshness 정책을 사용합니다.
-정적·갱신형 설정과 10초 freshness 상한은
+latched 지도 수용과 volatile 10초 freshness 상한은
 [지도 설정](CONFIGURATION_GUIDE.md#로봇별-지도-토픽)을 참고합니다.
 
 | 카테고리 | 스킬 | 공개 범위 | 위험도 | 백엔드 | 설명 |
@@ -123,7 +139,7 @@
 | Collaboration | `call_peer_robot` | Public | action | 공통 | 원격 동료 로봇에 작업 요청 |
 | Collaboration | `coordinate_peer_task` | Public | action | 공통 | 동료에게 복합 작업을 순차 위임 |
 | Collaboration | `delegate_task` | Public | action | 공통 | 같은 ROS 네트워크 에이전트에 작업 위임 |
-| Collaboration | `cleanup_demo` | Restricted | dangerous | CLOi(allowlist 필요) | 기본 경로 플래그는 true; 검토된 모션 ID가 없으면 미등록. 기억 장소 이동·재관찰 후 실행 요청 |
+| Collaboration | `cleanup_demo` | Restricted | dangerous | CLOi(allowlist 필요) | 기본 경로 플래그는 true; 검토된 모션 ID가 없으면 미등록. 기억 장소 이동·재관찰 후 실행 요청. 설정 시 모션 요청 직후 TCP/UDP cue 1회 전송 |
 | Collaboration | `list_peer_robots` | Public | read | 공통 | 연결된 동료 로봇 목록 조회 |
 | Collaboration | `query_peer_capabilities` | Public | read | 공통 | 동료 로봇 능력 목록 조회 |
 | Collaboration | `query_peer_status` | Public | read | 공통 | 동료 로봇 상태 조회 |
@@ -153,8 +169,6 @@
 | File | `read_text_file` | Public | action | 공통 | 텍스트 파일 읽기 |
 | File | `run_script` | Public | action | 공통 | 작업 공간 스크립트 실행 |
 | File | `write_text_file` | Public | action | 공통 | 텍스트 파일 생성·쓰기 |
-| Butler | `list_butler_scripts` | Public | action | 공통 | Butler 스크립트 목록 조회 |
-| Butler | `run_butler_script` | Public | dangerous | 공통 | 허용된 Butler 스크립트 실행 |
 | HRI | `send_message` | Public | action | 공통 | 텍스트·파일 메시지 전송 |
 
 읽기 전용 스킬은 [태스크 큐](OPERATIONS.md#태스크-큐-순차-실행)를 우회해 즉시 실행될 수 있습니다. 기본 차단 목록은 launch 인자 `http_allowed_skills_json`·`http_blocked_skills_json`으로 조정합니다. 표준 launch는 이를 HTTP 채널과 에이전트 공통 정책(`skill_allowed_json`·`skill_blocked_json`)에 함께 적용합니다. 상세 파라미터와 안전 조건은 시스템 프롬프트의 schema 요약, 각 기능 문서, 그리고 실제 `input_schema`를 기준으로 합니다.

@@ -10,13 +10,18 @@ RoboClaw는 ROS 2 기반 로봇 에이전트 런타임입니다.
 | 패키지                | 책임                                       | 주 언어      |
 | --------------------- | ------------------------------------------ | ------------ |
 | `robo_claw_msgs`      | ROS msg/srv/action 및 proto 정의           | IDL/proto    |
+| `task_manager_msgs`   | 태스크 큐용 msg/srv 정의                   | IDL          |
+| `tofu_msgs`           | CLOiD/TOFU 플랫폼 연동 msg/srv 정의        | IDL          |
 | `robo_claw_core`      | 하드웨어 인터페이스, 제어 루프, 속도 제한  | C++          |
 | `robo_claw_agent`     | LLM, planner, skill, memory, safety policy | Python       |
 | `robo_claw_channel`   | HTTP/gRPC/메신저 채널                      | Python       |
+| `robo_claw_dashboard` | 웹 대시보드 노드(상태·지도·로그·협동 관측) | Python       |
 | `robo_claw_discovery` | ROS 그래프 및 peer 탐색                    | Python       |
 | `robo_claw_grpc`      | 외부 시스템용 RosGrpc 서비스               | Python       |
 | `robo_claw_bringup`   | launch/config 및 통합 실행                 | Python/ROS 2 |
+| `robo_claw_sim`       | 전용 시뮬레이터(세계 모델·센서·시나리오 QA) | Python       |
 | `robo_claw_vision`    | 실시간 객체 인식                           | C++          |
+| `robo_claw_cli`       | 설정 동기화·시나리오 QA CLI(`rclaw`, Go)   | Go           |
 
 ## 2. 작업 기본 원칙
 
@@ -95,6 +100,22 @@ task unit-test -- -k "test_skill_manager"
 ```
 
 `unit-test`는 ROS2/hardware 테스트를 제외하고 Python 테스트만 실행한다. 현재 일부 레거시 테스트는 collection 단계에서 ROS generated service를 import하므로, ROS2 관련 테스트 파일은 fast loop에서 제외된다.
+
+### 커밋/CI 단일 게이트
+
+```bash
+# preflight → lint(ruff check/format, 스킬 카탈로그, 프롬프트 톤, 의존성, go vet)
+# → contract-check → unit-test 를 한 번에 실행한다.
+task verify
+```
+
+`task lint` 는 `ruff format --check src/` 를 포함합니다. 포맷만 어긋난 변경도 실패하므로
+`uv run ruff format src/` 로 맞춘 뒤 다시 실행합니다.
+
+`task unit-test`/`task verify` 는 `RC_REQUIRE_JS_TESTS=1` 로 실행합니다. 대시보드 표시
+로직 테스트는 `node` 로 실제 JS 를 실행해 검증하므로, **node(Node.js 18+)가 없으면
+skip 이 아니라 실패**합니다. 런타임 Docker 이미지에는 node 가 없으므로 컨테이너 안에서는
+이 게이트를 돌리지 않습니다(이미지는 런타임 전용, 게이트는 호스트/CI 에서 실행).
 
 ### 전체 Python 및 ROS2 테스트
 
@@ -297,6 +318,9 @@ task unit-test
 - 설계 결정이 실제로 구현되었으면 해당 기능의 가이드 문서에 반영하고, 설계안 단독
   문서는 남기지 않는다. 미구현 설계안은 커밋하지 않는다.
 - 작업 중 AI 세션 산출물(점검 리포트, changenote, 치트시트)을 저장소에 커밋하지 않는다.
+  실기·QA 검증 결과는 `CHANGE_LOG.md` 항목에 일자와 수치로 남기고, 세션 로그 원본은
+  커밋하지 않는다. `validation/` 에는 재실행 가능한 도구·시나리오·계측 결과 데이터만
+  두며, 세션 리포트(`report-*.md`, `*changenote*`)는 두지 않는다.
 - 대화체("~했습니다. 정리해드릴게요")나 세션 맥락이 드러난 문장을 문서에 남기지 않는다.
 
 ### 12.2 파일 위치와 명명

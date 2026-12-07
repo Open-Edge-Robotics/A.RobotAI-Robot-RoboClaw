@@ -7,6 +7,7 @@ manipulation_* 파라미터는 여기서 선언만 하고, 실제 값은 manipul
 직접 읽으므로 ``AgentParams`` 에는 포함하지 않는다.
 """
 
+import os
 from dataclasses import dataclass, field
 
 
@@ -85,7 +86,6 @@ class AgentParams:
     skills_guide_file: str | None = None
     robot_limits_file: str | None = None
     troubleshooting_guide_file: str | None = None
-    butler_script_dir: str | None = None
     agent_workspace_dir: str | None = None
     skill_modules: list[str] = field(default_factory=list)
 
@@ -105,6 +105,10 @@ class AgentParams:
 
     # 태스크 큐 최대 대기열 크기 (0 = 큐 비활성화, 즉시 병렬 실행)
     task_queue_max_size: int = 8
+
+    # 동료 메시지 인증/스코프 (빈 값이면 기존 동작 유지)
+    peer_message_token: str = ""
+    remote_allowed_skills_by_peer_json: str = "{}"
 
     # 상태 하트비트 감시(초). executor 가 멈춰 상태 퍼블리시가 끊긴 것을 별도
     # 스레드에서 감지해 복구/재기동한다. 0 이하이면 감시를 끈다.
@@ -183,7 +187,20 @@ def declare_agent_parameters(node) -> None:
     node.declare_parameter("cloid_cleanup_indicator_enabled", False)
     node.declare_parameter("cloid_cleanup_indicator_motion_ids_json", "[]")
     node.declare_parameter("cloid_cleanup_demo_motion_ids_json", "[]")
-    node.declare_parameter("butler_script_dir", "/ros2_ws/butler_scripts")
+    # 시연 cue(TCP/UDP) — 기본 활성. 시연 모션 요청/실행 직후 설정된 목적지로 UTF-8
+    # 바이트를 1회 전송한다. 끄려면 enabled=false 로 두거나 프로필에서 덮어쓴다.
+    node.declare_parameter("cloid_demo_signal_enabled", True)
+    node.declare_parameter("cloid_demo_signal_protocol", "tcp")
+    node.declare_parameter("cloid_demo_signal_host", "192.168.50.86")
+    node.declare_parameter("cloid_demo_signal_port", 5005)
+    node.declare_parameter("cloid_demo_signal_payload", "shoe pick")
+    node.declare_parameter("cloid_demo_signal_terminator", "none")
+    node.declare_parameter("cloid_demo_signal_timeout_sec", 1.0)
+    # 신발·신발장 시연은 모션 전에 이 절대 방위(map 프레임, 도)로 회전한다.
+    # 빈 문자열이면 회전하지 않는다.
+    node.declare_parameter("cloid_demo_shoe_heading_deg", 64.2)
+    # 시연 모션 요청 후 STOP 까지 기다리는 시간(초). 시연 모션 길이보다 길게 둔다.
+    node.declare_parameter("cloid_demo_stop_after_sec", 8.0)
     node.declare_parameter("agent_workspace_dir", "/ros2_ws/agent_workspace")
 
     # 좌표 프레임 / MCP
@@ -275,6 +292,15 @@ def declare_agent_parameters(node) -> None:
     # gRPC 피어 목록 JSON (client_node와 공유)
     node.declare_parameter("target_peers_json", "")
 
+    # 동료 메시지 인증 — channel 노드의 peer_message_token 과 같은 값이어야 한다.
+    # 같은 DDS 도메인의 다른 노드가 peer_name 을 신고해 협동 인박스에 메시지를 넣는
+    # 것을 막는다. 토큰을 늘리지 않도록 기존 gRPC peer 토큰(GRPC_PEER_TOKEN)을 그대로
+    # 쓰고, 필요하면 launch 에서 이 파라미터로 덮어쓴다. 빈 값이면 검증하지 않는다.
+    node.declare_parameter("peer_message_token", os.environ.get("GRPC_PEER_TOKEN", ""))
+    # peer별 원격 스킬 스코프 {"robot-b": ["navigate_to", ...]}. 전역 allowlist 와
+    # 교집합으로 적용되므로 스코프가 권한을 넓힐 수 없다.
+    node.declare_parameter("remote_allowed_skills_by_peer_json", "{}")
+
 
 def _s(node, name: str) -> str:
     return node.get_parameter(name).get_parameter_value().string_value
@@ -346,7 +372,6 @@ def read_agent_parameters(node) -> AgentParams:
         skills_guide_file=_s(node, "skills_guide_file") or None,
         robot_limits_file=_s(node, "robot_limits_file") or None,
         troubleshooting_guide_file=_s(node, "troubleshooting_guide_file") or None,
-        butler_script_dir=_s(node, "butler_script_dir") or None,
         agent_workspace_dir=_s(node, "agent_workspace_dir") or None,
         skill_modules=list(
             node.get_parameter("skill_modules").get_parameter_value().string_array_value
@@ -362,6 +387,8 @@ def read_agent_parameters(node) -> AgentParams:
         llm_fail_fast=_b(node, "llm_fail_fast"),
         strict_config=_b(node, "strict_config"),
         task_queue_max_size=_i(node, "task_queue_max_size"),
+        peer_message_token=_s(node, "peer_message_token"),
+        remote_allowed_skills_by_peer_json=_s(node, "remote_allowed_skills_by_peer_json"),
         status_heartbeat_timeout_sec=_d(node, "status_heartbeat_timeout_sec"),
         enable_task_decomposition=_b(node, "enable_task_decomposition"),
         yield_slot_enabled=_b(node, "yield_slot_enabled"),

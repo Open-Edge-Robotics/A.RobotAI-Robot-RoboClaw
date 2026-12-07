@@ -162,7 +162,21 @@ former/
 
 `map_konjiam_L_107-1` 은 RTAB-Map 결과(`grid_map.pgm`)를 그대로 사용하며, 이전 SLAM 맵과 **원점·해상도가 다릅니다**.
 
-초기 자세는 각 로봇의 `initpose.md`(예: `~/konjiam/former/initpose.md`)로 주입합니다. 맵 프레임이 바뀌었거나 다른 지점에서 출발하면 RViz의 `2D Pose Estimate`로 새 위치를 지정하고, 그 값을 `initpose.md`에 갱신하세요. `set_initial_pose: true`(자동 주입) + `always_reset_initial_pose: false`(수동 지정값 유지) 조합을 사용합니다.
+초기 자세는 nav2 기동 스크립트(`run_former_env.sh nav2`)가 매 기동마다 `nav2_params.yaml` 의 `amcl.initial_pose` 에 주입합니다. 소스 우선순위는 다음과 같습니다(`RC_INITPOSE_SOURCE=auto`, 기본).
+
+1. **`last_pose.yaml`** — RoboClaw 에이전트가 메모리 디렉터리에 남긴 마지막 위치. 에이전트 컨테이너의 `/ros2_ws/memory`(rclaw CLI 가 이미 rw 로 마운트하는 경로)이고, 호스트 기본값은 `~/workspace/A.RobotAI-Robot-RoboClaw/agent_workspace/memory/last_pose.yaml` 입니다. 저장 당시 맵(`map:`)이 기동하는 맵과 다르거나 값이 깨졌으면 쓰지 않습니다.
+2. **`initpose.md`**(예: `~/konjiam/former/initpose.md`) — 위 파일이 없거나 쓸 수 없을 때. 맵을 새로 만들었거나 처음 출발 위치를 정할 때 RViz `2D Pose Estimate` 값을 여기에 적습니다.
+3. 둘 다 없으면 params 파일 값을 그대로 씁니다.
+
+| 환경 변수 | 설명 |
+|---|---|
+| `RC_INITPOSE_SOURCE` | `auto`(기본) / `last_pose` / `initpose`(예전 동작) / `none` |
+| `RC_LAST_POSE_FILE` | `last_pose.yaml` 호스트 경로. AI config 서버의 `memory_dir` 로 메모리 경로를 바꿨다면 지정합니다(기본: `$RC_MEMORY_DIR` → `$RC_WS/agent_workspace/memory` → 위 기본 경로). |
+| `RC_LAST_POSE_MAX_AGE_H` | N 시간보다 오래된 `last_pose.yaml` 은 무시(기본 0 = 제한 없음) |
+
+`set_initial_pose: true`(자동 주입) + `always_reset_initial_pose: false`(수동 지정값 유지) 조합을 사용합니다. 기동 로그의 `Applied initial pose from <파일>` 줄로 어느 소스가 적용됐는지 확인할 수 있습니다.
+
+에이전트는 TF `map → base_link` 가 유효하고 `/amcl_pose` 공분산이 수렴(위치 σ ≤ 0.5 m, 방향 σ ≤ 0.5 rad)했을 때만, 0.3 m 이상 이동하거나 0.5 rad 이상 회전한 경우 최소 15초 간격으로 파일을 갱신합니다(정지 중에는 쓰지 않음). 맵 이름은 `/map_server` 의 `yaml_filename` 파라미터에서 읽습니다. 전원이 꺼진 동안 로봇을 손으로 옮겼다면 저장값이 실제 위치와 다르므로, RViz·대시보드·`set_initial_pose` 로 다시 지정하거나 `RC_INITPOSE_SOURCE=initpose` 로 기동하세요.
 
 기동 후 위치를 바꾸려면 RViz 대신 에이전트에 요청해도 됩니다. RoboClaw의 `set_initial_pose` 스킬은 `/initialpose`로 AMCL 초기 위치를 발행하며, 좌표 대신 기억된 장소명을 받습니다.
 
@@ -172,11 +186,11 @@ former/
 ```
 
 - 장소명은 시맨틱 맵 또는 RAG에 좌표로 등록되어 있어야 합니다(`get_location`으로 조회 가능한 이름). 등록되지 않은 이름은 좌표를 추측하지 않고 실패로 보고합니다.
-- 네비게이션을 재기동해 AMCL 초기 위치를 잃었을 때는 "마지막 위치를 초기 위치로 해줘"로 복구합니다. 에이전트는 TF `map → base_link`가 유효한 동안 마지막 pose(x, y, yaw)를 기억하고(`last_pose` RAG 레코드 1건, 이동 시에만 갱신), 요청 시 그 값을 `/initialpose`로 발행합니다. 복원값은 스냅숏 지연을 감안해 공분산을 넓게(0.25) 넣어 AMCL이 라이다로 보정하게 합니다.
-  - 마지막 위치 기억은 RAG 활성(`enable_rag=true`)일 때만 재기동 후에도 남습니다. RAG가 꺼져 있으면 에이전트 프로세스가 살아 있는 동안에만 유효합니다.
+- 네비게이션을 재기동해 AMCL 초기 위치를 잃었을 때는 "마지막 위치를 초기 위치로 해줘"로 복구할 수도 있습니다. 에이전트가 기억한 마지막 pose(x, y, yaw, 메모리 최신값 → `last_pose.yaml` 순)를 `/initialpose`로 발행하며, 스냅숏 지연을 감안해 공분산을 넓게(0.25) 넣어 AMCL이 라이다로 보정하게 합니다. 보통은 nav 기동 시 `last_pose.yaml` 이 자동 반영되므로 이 요청이 필요 없습니다.
+  - 마지막 위치는 RAG 설정과 무관하게 `last_pose.yaml` 로 남습니다(예전 `last_pose` RAG 레코드는 더 이상 쓰지 않으며, 남아 있어도 장소 검색에서 제외됩니다).
   - `/odom` 폴백 좌표는 프레임이 달라 마지막 위치로 기록하지 않습니다.
 - 방향은 장소에 저장되지 않으므로 `yaw`를 생략하면 마지막 위치의 yaw(복원 시) 또는 0rad(장소명)로 설정됩니다. 특정 방향이 필요하면 `yaw`(라디안)를 함께 지정합니다.
-- 이 요청은 실행 중인 AMCL 상태만 바꾸며 `initpose.md`를 갱신하지 않습니다. 다음 재기동에도 유지하려면 `initpose.md`를 직접 갱신하세요.
+- 이 요청은 실행 중인 AMCL 상태만 바꿉니다. AMCL 이 수렴한 뒤 로봇이 움직이면 그 위치가 `last_pose.yaml` 에 저장되어 다음 nav 기동에 반영됩니다.
 
 ## 8. 알려진 문제: nav2 스택 간헐 종료 (`Magick: abort due to signal 11`)
 
@@ -228,7 +242,7 @@ RC_EXTRA_VOLUMES="-v $PWD/patch/bringup_launch.py:/root/dev_ws/install/former_na
 - 로봇 개발사 소스/이미지 Dockerfile 이 없어도, 현재 이미지를 베이스로 한 파생 이미지(`FROM former_docker:1.0` + `COPY` 로 launch/파라미터 교체)로 수정본을 구울 수 있습니다.
 - 또는 `map_server` 를 컴포넌트에서 분리해 별도 프로세스로 띄워 크래시 영향을 국소화합니다.
 - 운영 중에는 컨테이너 생존을 주기적으로 확인해 죽으면 재기동하는 감시(systemd 등)를 두는 것이 안전합니다.
-- 참고: 이 이미지 안에서는 `apt-get update` 가 실패합니다(dpkg DB 비어 있음, ROS apt 키 만료). 분석 전용 파생 이미지에 gdb 를 넣고 core dump 로 백트레이스를 얻는 절차는 [내비게이션 장애 기록](../docs/NAVI_ISSUE.md) 6절을 참고합니다.
+- 참고: 이 이미지 안에서는 `apt-get update` 가 실패합니다(dpkg DB 비어 있음, ROS apt 키 만료). 분석용 이미지와 core dump 절차는 9.8절을 참고합니다.
 
 ## 9. Nav2 기동/구동 이슈 (실기 적용값)
 
@@ -306,7 +320,7 @@ amcl:
     recovery_alpha_slow: 0.0
 ```
 
-위치를 크게 잃은 경우의 자동 복구는 꺼지므로 RViz 에서 initial pose 를 다시 지정합니다. 상세 분석은 [내비게이션 장애 기록](../docs/NAVI_ISSUE.md) 3.5절을 참고합니다.
+위치를 크게 잃은 경우의 자동 복구는 꺼지므로 RViz 에서 initial pose 를 다시 지정합니다.
 
 ### 9.6 좁은 문 통과 실패 — costmap 기하/인플레이션 (실기 적용값)
 
@@ -336,6 +350,9 @@ python3 former/scripts/check_nav_params.py
 ```
 
 이 스크립트는 `recovery_alpha` 0.0, footprint/inscribed 범위, global·local inscribed 일치, inflation 절벽(경계 cost ≤ 140), 지도 해상도 일치, `scan_restamped` 토픽을 검사합니다.
+정적 파라미터 검사는 실제 좁은 문 통과나 장시간 주행 성공을 보증하지 않습니다.
+실기 주행 전 시뮬레이션과 제한된 저속 검증을 수행하고, door passage 성공률과 계획 실패를
+별도로 확인합니다.
 
 주의할 점:
 
@@ -393,6 +410,64 @@ RC_MAP_FILE=map_konjiam_L_107-1_clean.yaml ./restart_nav.sh
 - 지도 origin 과 해상도가 같으므로 `initpose.md` 의 초기 위치는 그대로 쓸 수 있습니다.
 - 로봇 폭보다 좁은 통로를 지도에서 막는 `--min-passage=0.42` 옵션도 있습니다. 이 맵에서는 1,171 셀이 추가로 막혀 지도 형상이 크게 바뀌므로 기본적으로 쓰지 않습니다. 0.41 m 보다 좁은 틈은 `inscribed 0.205` 때문에 계획 단계에서 이미 통행 불가로 처리됩니다.
 
+### 9.8 AMCL 크래시 core dump 확인
+
+`process has died`에서 AMCL의 SIGSEGV가 확인되고 `recovery_alpha_fast/slow`가 모두 `0.0`이면,
+기존 원인을 반복 가정하지 말고 새 core dump와 backtrace를 확보합니다. 벤더 이미지 자체는
+변경하지 않고 분석 전용 파생 이미지를 사용합니다. 이미지의 `apt-get update`는 dpkg DB와
+ROS apt key 문제로 실패할 수 있으므로 gdb가 포함된 분석 이미지에서만 작업합니다.
+
+1. 디버깅 도구를 포함한 파생 이미지를 만듭니다. 이 이미지의 libc/libstdc++는 갱신될 수
+   있으므로 분석에만 사용하고 원본 이미지는 변경하지 않습니다.
+
+   ```bash
+   docker run --name gdb_build --entrypoint bash former_docker:1.0 -c '
+     export DEBIAN_FRONTEND=noninteractive
+     rm -f /etc/apt/sources.list.d/ros2-latest.list
+     rm -rf /var/lib/apt/lists/*
+     apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+       -o Dpkg::Options::=--force-confold \
+       -o Dpkg::Options::=--force-confdef gdb'
+   docker commit gdb_build former_docker:1.0-gdb
+   docker rm gdb_build
+   ```
+
+2. 호스트의 원래 core pattern을 보관하고 core 생성 경로를 설정합니다. 이 값은 호스트
+   전역 설정이므로 작업 전 원래 값을 보관합니다.
+
+   ```bash
+   cat /proc/sys/kernel/core_pattern > core_pattern.orig
+   docker run --rm --privileged --entrypoint sh former_docker:1.0 \
+     -c 'echo /tmp/core.%e.%p.%t > /proc/sys/kernel/core_pattern'
+   ```
+
+3. 크래시 후 core를 컨테이너에서 꺼냅니다.
+
+   ```bash
+   docker cp former00XX_nav:/tmp/core.amcl.<pid>.<timestamp> ./debug/
+   ```
+
+4. 동일한 실행 환경의 라이브러리를 sysroot로 지정해 backtrace를 확인합니다.
+
+   ```bash
+   docker run --rm --pid=container:former00XX_nav --cap-add SYS_PTRACE \
+     -v "$PWD/debug:/dbg" --entrypoint bash former_docker:1.0-gdb -c '
+       P=$(pgrep -f planner_server | head -1)
+       gdb -batch -ex "set sysroot /proc/$P/root" \
+         -ex "file /proc/$P/root/opt/ros/humble/lib/nav2_amcl/amcl" \
+         -ex "core-file /dbg/core.amcl.<pid>.<timestamp>" \
+         -ex bt -ex "thread apply all bt 25"'
+   ```
+
+5. 분석이 끝나면 호스트의 core pattern을 복원합니다.
+
+   ```bash
+   docker run --rm --privileged \
+     -v "$PWD/core_pattern.orig:/tmp/core_pattern.orig:ro" \
+     --entrypoint sh former_docker:1.0 \
+     -c 'cat /tmp/core_pattern.orig > /proc/sys/kernel/core_pattern'
+   ```
+
 ## 10. 부팅 시 자동 시작 (베이스, nav2, RoboClaw 에이전트)
 
 두 로봇(`former0045`, `former0047`)은 로봇 베이스(`former_bringup.service`)와 카메라
@@ -439,8 +514,16 @@ watchdog 은 30분에 3회까지만 재기동하고 그 뒤에는 `failed` 로 �
 
 DDS 인터페이스를 바꾸려면 `former/autostart/cyclonedds.xml` 을 고치고
 `sudo ./install_autostart.sh <robot> base` 로 배포합니다. USB 이더넷처럼 부팅 후에
-나타나는 인터페이스나, 다른 ROS 배포판(jazzy) 노드가 있는 링크를 바인딩하면 베이스가
-통째로 죽습니다(2026-10-29 former0045 사례, `docs/NAVI_ISSUE.md` 3.9).
+나타나는 인터페이스를 바인딩하면 DDS 참가자 생성 전에 주소가 없어 베이스가 실패할 수
+있습니다. `wait_for_net.sh`가 설정된 인터페이스의 IPv4 주소를 확인하는지 함께 검증합니다.
+
+현재 저장소의 former0045·former0047 자동 시작 unit과 수동 실행 스크립트는 모두
+`ROS_DOMAIN_ID=4`를 기본으로 사용합니다. 두 로봇이 같은 네트워크에서 이 값을 사용하면
+ROS 그래프를 공유하므로, CycloneDDS 인터페이스 선택만으로 서로를 격리할 수 없습니다.
+독립 그래프가 필요하면 base·nav·agent·RViz 및 기타 ROS client의 도메인 값을 로봇별로
+함께 조정하고, 서로 다른 도메인 사이에는 ROS discovery가 되지 않는 점을 고려해 peer
+통신 경로도 확인합니다. 도메인을 변경하기 전에는 운영 네트워크의 공통 값을 합의하고,
+변경 후 `ros2 node list`와 서비스 대상이 의도한 로봇만 가리키는지 확인합니다.
 
 ### 10.3 전경 실행이 필요한 이유
 
@@ -500,7 +583,7 @@ sudo RC_MAP_FILE=map_konjiam_L_107-1_clean.yaml ./install_autostart.sh former004
   백업합니다. 새 unit 이 문제를 일으키면 백업을 되돌리고 `systemctl daemon-reload` 하면
   됩니다.
 - 자동 시작 상태에서는 부팅 직후부터 주행 명령(`/base_controller/cmd_vel_unstamped`)을 받을 수 있습니다. 이동 명령을 스스로 내리지는 않지만, 실기 시험 중에는 nav unit 을 `stop` 으로 내려 두는 편이 안전합니다.
-- 초기 위치는 각 로봇의 `initpose.md` 를 매 기동마다 반영하며, 파라미터는 임시 디렉터리(`/tmp/former_initpose_<robot>`)에 생성해 컨테이너 `/ws/params` 로 마운트합니다. 이 경로는 재부팅 시 사라지지만 기동 시 다시 생성됩니다.
+- 초기 위치는 매 기동마다 `last_pose.yaml`(에이전트 저장, 맵 일치 시) → `initpose.md` 순으로 반영하며(§ 초기 자세 참고), nav unit 에는 `RC_LAST_POSE_FILE`(기본 `<RC_WS>/agent_workspace/memory/last_pose.yaml`, 설치 시 `RC_LAST_POSE_FILE` 로 변경)이 들어갑니다. 파라미터는 임시 디렉터리(`/tmp/former_initpose_<robot>`)에 생성해 컨테이너 `/ws/params` 로 마운트합니다. 이 경로는 재부팅 시 사라지지만 기동 시 다시 생성됩니다.
 - 에이전트는 기동 직후 원격 설정 서버에서 활성 설정을 가져오고, 실패하면
   `~/.robo_claw/config_cache/former_kon4X/` 캐시로 폴백합니다. 캐시가 없는 상태에서
   네트워크도 끊기면 기동에 실패하므로, 새 로봇에서는 먼저 한 번 수동 실행해 캐시를 만듭니다.

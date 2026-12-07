@@ -19,6 +19,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import BatteryState
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
 from robo_claw_msgs.action import ExecuteTask
@@ -31,6 +32,10 @@ from ..domain.localization import (
     parse_map_topics,
     unavailable_map,
     unavailable_pose,
+)
+from ..domain.localization_mode import (
+    normalize_lio_status,
+    unavailable_lio_status,
 )
 from ..domain.logs import (
     DEFAULT_CAPACITY,
@@ -55,8 +60,69 @@ def _wait_service(client: Any, timeout_sec: float) -> bool:
     return client.service_is_ready()
 
 
+def _wait_result_cancellable(
+    future: Any,
+    timeout_sec: float,
+    goal_handle: Any,
+    cancel_event: threading.Event | None,
+) -> bool:
+    """결과 future 를 기다리되 cancel_event 가 켜지면 자기 goal 만 취소 요청한다."""
+    deadline = time.monotonic() + max(0.0, timeout_sec)
+    while time.monotonic() < deadline:
+        if future.done():
+            return True
+        if cancel_event is not None and cancel_event.is_set():
+            _cancel_own_goal(
+                goal_handle, timeout_sec=min(2.0, max(0.2, deadline - time.monotonic()))
+            )
+            grace = time.monotonic() + 2.0
+            while time.monotonic() < grace:
+                if future.done():
+                    return True
+                time.sleep(0.05)
+            return False
+        time.sleep(0.05)
+    return future.done()
+
+
+def _cancel_own_goal(goal_handle: Any, *, timeout_sec: float) -> bool:
+    """이 호출이 만든 goal handle 하나만 취소 요청한다(응답은 정지 확인이 아닌 ACK)."""
+    try:
+        future = goal_handle.cancel_goal_async()
+    except Exception:  # noqa: BLE001 - 이미 종료/취소된 goal
+        return False
+    if not _wait_future(future, timeout_sec):
+        return False
+    try:
+        response = future.result()
+    except Exception:  # noqa: BLE001 - future 예외는 미확인으로 처리
+        return False
+    if response is None:
+        return False
+    canceling = getattr(response, "goals_canceling", None) or []
+    if not canceling:
+        return False
+    our_goal = getattr(goal_handle, "goal_id", None)
+    our_uuid = getattr(our_goal, "uuid", None)
+    if our_uuid is None:
+        # 취소 응답은 이 handle 로 보낸 요청에 대한 것만 담긴다.
+        return bool(canceling)
+    for item in canceling:
+        goal_id = getattr(item, "goal_id", item)
+        if getattr(goal_id, "uuid", None) == our_uuid:
+            return True
+    return False
+
+
 from ..coercion import coerce_float as _coerce_float
 from ..coercion import coerce_int as _coerce_int
+
+#: 일반 채팅 ExecuteTask 의 작업 예산 기본값(초).
+#: 에이전트는 goal 의 timeout_sec 이 0 이면 600초를 쓰므로 같은 값으로 맞춘다.
+DEFAULT_CHAT_TASK_TIMEOUT_SEC = 600.0
+#: 일반 채팅 HTTP 응답 대기 상한 기본값(초). 넘으면 미확인(unknown)으로 돌려준다.
+#: RPC 상한(request_timeout_sec, 기본 30초)과 분리해, 짧은 RPC 상한이 작업 예산을 깎지 않게 한다.
+DEFAULT_CHAT_RESULT_WAIT_SEC = 60.0
 
 
 class RosBackend:
@@ -74,6 +140,8 @@ class RosBackend:
         battery_topic: str = "/battery_state",
         status_topic: str | None = None,
         request_timeout_sec: float = 30.0,
+        chat_task_timeout_sec: float = DEFAULT_CHAT_TASK_TIMEOUT_SEC,
+        chat_result_wait_sec: float = DEFAULT_CHAT_RESULT_WAIT_SEC,
         map_topic: str | list[str] = "",
         map_frame: str = "map",
         base_frame: str = "base_link",
@@ -88,13 +156,23 @@ class RosBackend:
         declared_defaults: dict[str, Any] | None = None,
         log_topic: str = "/rosout",
         log_buffer_size: int = DEFAULT_CAPACITY,
+        lio_status_topic: str = "",
+        switch_mode_service: str = "/switch_mode",
+        switch_mode_timeout_sec: float = 200.0,
+        initial_pose_mode: str = "amcl",
     ) -> None:
         self._node = node
         self._timeout = request_timeout_sec
+        # 일반 채팅: 에이전트에 넘길 작업 예산과 HTTP 응답 대기 상한을 따로 둔다.
+        self._chat_task_timeout = max(1.0, float(chat_task_timeout_sec))
+        self._chat_result_wait = max(1.0, float(chat_result_wait_sec))
         self._cb = ReentrantCallbackGroup()
         self._map_frame = map_frame
         self._base_frame = base_frame
         self._initialpose_wait = initialpose_subscriber_wait_sec
+        #: 초기 위치 적용 경로(`amcl` = /initialpose 발행, `lio` = /switch_mode 시드).
+        #: 로봇 프로필로 결정되는 값이며, 노드가 파라미터로 넣어 준다.
+        self._initial_pose_mode = "lio" if str(initial_pose_mode or "") == "lio" else "amcl"
         self._config_timeout = config_query_timeout_sec
         self._config_cache: tuple[float, dict[str, Any]] | None = None
         # 기본값 파일: launch 가 쓰는 파라미터 파일에서 "작성하지 않은 값"을 판정한다.
@@ -110,6 +188,28 @@ class RosBackend:
         self._config_cache_ttl = config_cache_ttl_sec
         self._agent_node_name = agent_namespace
         ns = f"/{agent_namespace.strip('/')}"
+
+        # CLOiD LIO 상태/모드 전환. 인터페이스 패키지가 없으면 구독/클라이언트를 만들지 않고
+        # 가용성 조회에서 이유를 돌려준다(다른 로봇에서는 기능만 비활성).
+        self._lio_status_topic = str(lio_status_topic or "")
+        self._switch_mode_service = str(switch_mode_service or "/switch_mode")
+        self._switch_timeout = max(1.0, float(switch_mode_timeout_sec))
+        self._lio_lock = threading.Lock()
+        self._lio_status: tuple[str, int] | None = None
+        self._switch_mode_type: Any = self._import_switch_mode_type()
+        self._switch_client: Any = None
+        if self._lio_status_topic:
+            node.create_subscription(
+                String,
+                self._lio_status_topic,
+                self._on_lio_status,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE),
+                callback_group=self._cb,
+            )
+        if self._switch_mode_type is not None:
+            self._switch_client = node.create_client(
+                self._switch_mode_type, self._switch_mode_service, callback_group=self._cb
+            )
 
         # 토픽별 최신 스냅샷과 도착 시각. 로봇마다 지도 토픽이 달라(예: former0047 `/map`,
         # CLOiD `/lio/grid_map`) 여러 개를 구독하고 가장 최근에 도착한 지도를 사용한다.
@@ -452,6 +552,21 @@ class RosBackend:
         """로그 링 버퍼 크기(기동 로그/진단용)."""
         return self._log_buffer.capacity
 
+    @property
+    def lio_status_topic(self) -> str:
+        """구독 중인 위치추정 상태 토픽(기동 로그/진단용)."""
+        return self._lio_status_topic
+
+    @property
+    def switch_mode_service(self) -> str:
+        """지도 전환 서비스 이름(기동 로그/진단용)."""
+        return self._switch_mode_service
+
+    @property
+    def switch_mode_supported(self) -> bool:
+        """지도 전환 서비스 타입(lio_fr_system_msgs)을 사용할 수 있는지."""
+        return self._switch_mode_type is not None
+
     def _select_map(self) -> dict[str, Any]:
         """구독 중인 지도 중 가장 최근에 도착한 스냅샷을 고른다(동시 도착은 우선순위 순)."""
         best: tuple[float, dict[str, Any]] | None = None
@@ -510,26 +625,182 @@ class RosBackend:
         self._initialpose_pub.publish(msg)
         return {"success": True, "message": "초기 위치를 발행했습니다"}
 
-    def send_chat(self, message: str) -> dict[str, Any]:
-        """ExecuteTask 액션으로 자연어 메시지를 에이전트에 전달한다."""
-        if not self._task_client.wait_for_server(timeout_sec=self._timeout):
+    def initial_pose_semantics(self) -> str:
+        """초기 위치 적용 경로를 돌려준다(`lio` = /switch_mode 시드, `topic` = 발행).
+
+        CLOiD 의 `lio_node` 는 `/initialpose` 를 받으면 `relocalizing_pose` 상태만 남기고
+        재위치추정을 완료하지 않는다(실기 확인). `/switch_mode` 에 지도와 함께
+        `set_initial_pose=true` 로 넘길 때만 시드가 반영된다.
+
+        어느 경로를 쓸지는 토픽/서비스 존재 여부로 추론하지 않고 **설정**으로 정한다
+        (`initial_pose_mode`). AMCL 로봇도 대시보드 기본 파라미터에 LIO 상태 토픽 이름이
+        들어 있어 존재 여부만으로 판단하면 LIO 로 오인하기 때문이다.
+        """
+        return "lio" if self._initial_pose_mode == "lio" else "topic"
+
+    # ---- CLOiD 위치추정 상태/모드 전환 --------------------------------------
+    @staticmethod
+    def _import_switch_mode_type() -> Any:
+        """lio_fr_system_msgs/srv/SwitchMode 타입을 지연 import 한다(없으면 None)."""
+        try:
+            from lio_fr_system_msgs.srv import SwitchMode
+        except Exception:  # noqa: BLE001 - 미설치 로봇에서는 기능만 비활성화한다
+            return None
+        return SwitchMode
+
+    def _on_lio_status(self, msg: Any) -> None:
+        """`/lio_node/status`(std_msgs/String) 를 최신 값으로 보관한다."""
+        text = str(getattr(msg, "data", "") or "")
+        stamp_ns = int(self._node.get_clock().now().nanoseconds)
+        with self._lio_lock:
+            self._lio_status = (text, stamp_ns)
+
+    def latest_lio_status(self) -> dict[str, Any]:
+        """최근 LIO 상태를 정규화해 반환한다(미수신/미구성은 available=false)."""
+        if not self._lio_status_topic:
+            return unavailable_lio_status("위치추정 상태 토픽이 구성되지 않았습니다")
+        with self._lio_lock:
+            entry = self._lio_status
+        if entry is None:
+            return unavailable_lio_status("상태 미수신")
+        return normalize_lio_status(entry[0], stamp_ns=entry[1])
+
+    def localization_control_available(self) -> dict[str, Any]:
+        """지도 전환 서비스를 호출할 수 있는지 판정한다(폴링을 막지 않도록 기다리지 않음)."""
+        if self._switch_mode_type is None:
+            return {
+                "available": False,
+                "reason": "lio_fr_system_msgs 가 설치되지 않아 지도 전환을 사용할 수 없습니다",
+            }
+        if self._switch_client is None:
+            return {"available": False, "reason": "지도 전환 클라이언트가 없습니다"}
+        if not self._switch_client.service_is_ready():
+            return {
+                "available": False,
+                "reason": f"{self._switch_mode_service} 서비스를 기다리는 중입니다",
+            }
+        return {"available": True, "reason": ""}
+
+    def switch_localization_map(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """`/switch_mode` 로 SLAM 모드/맵을 전환한다(블로킹, 워커 스레드에서 호출)."""
+        srv_type = self._switch_mode_type
+        client = self._switch_client
+        if srv_type is None or client is None:
+            return {
+                "success": False,
+                "message": "lio_fr_system_msgs 가 없어 지도 전환을 호출할 수 없습니다",
+            }
+
+        timeout = self._switch_timeout
+        if not client.service_is_ready() and not client.wait_for_service(
+            timeout_sec=min(5.0, timeout)
+        ):
+            return {
+                "success": False,
+                "message": f"{self._switch_mode_service} 서비스에 연결하지 못했습니다",
+            }
+
+        request = srv_type.Request()
+        request.mode = str(plan.get("mode") or "localization")
+        request.map_path = str(plan.get("map_path") or "")
+        request.set_initial_pose = bool(plan.get("set_initial_pose"))
+        pose = plan.get("pose") if isinstance(plan.get("pose"), dict) else None
+        if pose:
+            yaw = float(pose.get("yaw") or 0.0)
+            request.initial_pose.position.x = float(pose.get("x") or 0.0)
+            request.initial_pose.position.y = float(pose.get("y") or 0.0)
+            request.initial_pose.position.z = 0.0
+            request.initial_pose.orientation.z = math.sin(yaw / 2.0)
+            request.initial_pose.orientation.w = math.cos(yaw / 2.0)
+
+        future = client.call_async(request)
+        if not _wait_future(future, timeout):
+            return {
+                "success": False,
+                "message": f"지도 전환 응답 대기 시간 초과({timeout:.0f}s)",
+            }
+        response = future.result()
+        if response is None:
+            return {"success": False, "message": "지도 전환 응답이 비어 있습니다"}
+        return {
+            "success": bool(getattr(response, "success", False)),
+            "message": str(getattr(response, "message", "") or ""),
+        }
+
+    def send_chat(
+        self,
+        message: str,
+        *,
+        context_json: str | None = None,
+        timeout_sec: float | None = None,
+        on_event: Any = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """ExecuteTask 액션으로 메시지를 전달한다.
+
+        ``timeout_sec`` 을 주지 않은 일반 채팅은 작업 예산(``chat_task_timeout_sec``)과
+        HTTP 응답 대기 상한(``chat_result_wait_sec``)을 따로 쓴다. 짧은 RPC 상한
+        (``request_timeout_sec``)이 에이전트 작업 예산을 깎지 않게 하기 위함이다.
+        지도 목표 모드는 호출자가 준 ``timeout_sec`` 을 예산·대기 양쪽에 쓰고,
+        지연 시 자기 goal 하나만 취소 요청한다.
+        """
+        if timeout_sec is None:
+            task_timeout = self._chat_task_timeout
+            wait = self._chat_result_wait
+        else:
+            task_timeout = wait = float(timeout_sec)
+        if not self._task_client.wait_for_server(timeout_sec=min(wait, self._timeout)):
             return {"success": False, "error": "에이전트 액션 서버 연결 실패"}
 
         goal = ExecuteTask.Goal()
         goal.instruction = message
-        goal.context_json = ""
-        goal.timeout_sec = self._timeout
+        goal.context_json = "" if context_json is None else str(context_json)
+        goal.timeout_sec = task_timeout
 
-        future = self._task_client.send_goal_async(goal)
-        if not _wait_future(future, self._timeout):
+        feedback_callback = None
+        if on_event is not None:
+
+            def feedback_callback(msg: Any) -> None:  # noqa: N807 - rclpy 콜백
+                try:
+                    feedback = msg.feedback
+                    on_event(
+                        {
+                            "type": "feedback",
+                            "current_step": str(feedback.current_step),
+                            "progress": int(feedback.progress),
+                        }
+                    )
+                except Exception:  # noqa: BLE001 - 콜백 오류로 액션을 방해하지 않는다
+                    return
+
+        future = self._task_client.send_goal_async(goal, feedback_callback=feedback_callback)
+        if not _wait_future(future, min(wait, self._timeout)):
             return {"success": False, "error": "태스크 goal 응답 타임아웃"}
         goal_handle = future.result()
         if goal_handle is None or not goal_handle.accepted:
             return {"success": False, "error": "태스크 거부됨"}
+        if on_event is not None:
+            on_event({"type": "accepted"})
 
         result_future = goal_handle.get_result_async()
-        if not _wait_future(result_future, self._timeout):
-            return {"success": False, "error": "태스크 결과 대기 타임아웃"}
+        if not _wait_result_cancellable(result_future, wait, goal_handle, cancel_event):
+            if on_event is None:
+                # 이 경로는 goal 을 취소하지 않는다. 에이전트는 계속 실행 중일 수 있으므로
+                # 결과를 "실패"로 단정하지 않고 미확인(unknown)으로 함께 알린다.
+                return {
+                    "success": False,
+                    "error": "태스크 결과 대기 타임아웃",
+                    "unknown": True,
+                }
+            # goals_canceling 은 취소 요청 ACK 일 뿐 실제 정지 확인이 아니다.
+            _cancel_own_goal(goal_handle, timeout_sec=min(2.0, max(0.2, wait)))
+            return {
+                "success": False,
+                "error": "태스크 결과 대기 타임아웃",
+                "unknown": True,
+                "cancel_requested": True,
+                "cancel_confirmed": False,
+            }
         result = result_future.result()
         if result is None:
             return {"success": False, "error": "태스크 결과 없음"}

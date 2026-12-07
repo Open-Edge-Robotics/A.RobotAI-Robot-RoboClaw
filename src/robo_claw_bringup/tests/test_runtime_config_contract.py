@@ -5,15 +5,11 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-_GENERATED_CONFIG = (
-    Path(__file__).resolve().parents[1] / "launch" / "_generated_runtime_config.py"
-)
+_GENERATED_CONFIG = Path(__file__).resolve().parents[1] / "launch" / "_generated_runtime_config.py"
 
 
 def _load_generated_runtime_config():
-    spec = importlib.util.spec_from_file_location(
-        "generated_runtime_config", _GENERATED_CONFIG
-    )
+    spec = importlib.util.spec_from_file_location("generated_runtime_config", _GENERATED_CONFIG)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -47,9 +43,7 @@ def test_cloid_cleanup_demo_settings_mapping() -> None:
     assert enabled["parameter"] == ""
     assert enabled["scope"] == "robot_profile"
 
-    motion_ids = module.RUNTIME_CONFIG_FIELDS[
-        "agent.cloid_cleanup_demo_motion_ids_json"
-    ]
+    motion_ids = module.RUNTIME_CONFIG_FIELDS["agent.cloid_cleanup_demo_motion_ids_json"]
     assert motion_ids["env"] == "RC_CLOID_CLEANUP_DEMO_MOTION_IDS_JSON"
     assert motion_ids["launch_argument"] == "cloid_cleanup_demo_motion_ids_json"
     assert motion_ids["parameter"] == "cloid_cleanup_demo_motion_ids_json"
@@ -90,3 +84,29 @@ def test_llm_tool_calling_setting_mapping() -> None:
     assert field["scope"] == "runtime"
     assert field["secret"] is False
     assert module.ENV_TO_LAUNCH_ARGUMENT["RC_LLM_TOOL_CALLING"] == "llm_tool_calling"
+
+
+def test_langfuse_mapping() -> None:
+    """Langfuse 백엔드는 launch 인자 없이 환경변수로만 전달된다."""
+    module = _load_generated_runtime_config()
+
+    tracing = module.RUNTIME_CONFIG_FIELDS["langfuse.tracing"]
+    assert tracing["env"] == "LANGFUSE_TRACING"
+    assert tracing["launch_argument"] == ""
+    assert tracing["parameter"] == ""
+    assert tracing["scope"] == "runtime"
+    assert tracing["secret"] is False
+
+    host = module.RUNTIME_CONFIG_FIELDS["langfuse.host"]
+    assert host["env"] == "LANGFUSE_HOST"
+    assert host["scope"] == "runtime"
+    assert host["secret"] is False
+
+    for canonical, env in (
+        ("langfuse.public_key", "LANGFUSE_PUBLIC_KEY"),
+        ("langfuse.secret_key", "LANGFUSE_SECRET_KEY"),
+    ):
+        field = module.RUNTIME_CONFIG_FIELDS[canonical]
+        assert field["env"] == env
+        assert field["scope"] == "secret"
+        assert field["secret"] is True

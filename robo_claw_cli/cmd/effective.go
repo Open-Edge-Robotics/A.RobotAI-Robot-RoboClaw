@@ -30,6 +30,8 @@ var secretKeys = map[string]bool{
 	"ANTHROPIC_API_KEY":    true,
 	"QDRANT_API_KEY":       true,
 	"LANGSMITH_API_KEY":    true,
+	"LANGFUSE_PUBLIC_KEY":  true,
+	"LANGFUSE_SECRET_KEY":  true,
 	"GRPC_PEER_TOKEN":      true,
 	"SYSTEM1_API_KEY":      true,
 }
@@ -41,7 +43,7 @@ func EffectiveCmd() *wcli.Command {
 		Short: "캐시된 설정의 최종값과 출처를 표시합니다.",
 		Run: func(ctx *wcli.Context) error {
 			if len(ctx.Args) < 2 {
-				return fmt.Errorf("로봇 이름과 환경명을 입력해야 합니다. 예: robo_claw_cli config-effective butler office")
+				return fmt.Errorf("로봇 이름과 환경명을 입력해야 합니다. 예: robo_claw_cli config-effective former office")
 			}
 			config, env, err := loadCachedConfig(ctx.Args[0], ctx.Args[1])
 			if err != nil {

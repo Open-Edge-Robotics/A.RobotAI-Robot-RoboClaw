@@ -12,7 +12,6 @@ from launch.actions import (
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
 
 # ros2 launch 는 SourceFileLoader 로 이 파일을 로드하며 launch 파일 디렉토리를
 # sys.path 에 추가하지 않는다. 동반 헬퍼 모듈(_common_launch_args) import를 위해
@@ -22,16 +21,25 @@ if _LAUNCH_DIR not in sys.path:
     sys.path.insert(0, _LAUNCH_DIR)
 from _common_launch_args import common_launch_arguments  # pyright: ignore[reportMissingImports]
 
+# Gazebo 시뮬레이션은 Jazzy(Harmonic, ros_gz_sim)만 지원한다. Humble(Gazebo Classic)은
+# 지원하지 않으므로 `sim_engine:=classic` 이나 humble 환경에서 조용히 다른 경로로
+# 진행하지 않고 즉시 중단한다.
+SUPPORTED_SIM_ENGINES = ("stub",)
+
+
+def _validate_sim_engine(sim_engine: str) -> None:
+    if sim_engine in SUPPORTED_SIM_ENGINES:
+        return
+    raise RuntimeError(
+        f"지원하지 않는 sim_engine 입니다: {sim_engine!r}. "
+        "Humble(Gazebo Classic) 시뮬레이션 지원은 제거되었습니다. "
+        f"사용 가능: {', '.join(SUPPORTED_SIM_ENGINES)}"
+    )
+
 
 def launch_setup(context, *args, **kwargs):
-    use_sim_time = LaunchConfiguration("use_sim_time")
-    robot_model = LaunchConfiguration("robot_model").perform(context)
-    world = LaunchConfiguration("world").perform(context)
     sim_engine = LaunchConfiguration("sim_engine").perform(context)
     requested_camera_topic = LaunchConfiguration("camera_topic").perform(context)
-    use_nav2 = LaunchConfiguration("use_nav2")
-    use_slam = LaunchConfiguration("use_slam")
-    map_file = LaunchConfiguration("map")
 
     # LLM 및 메신저 설정
     llm_provider = LaunchConfiguration("llm_provider").perform(context)
@@ -44,7 +52,6 @@ def launch_setup(context, *args, **kwargs):
     robot_limits_file = LaunchConfiguration("robot_limits_file").perform(context)
     troubleshooting_guide_file = LaunchConfiguration("troubleshooting_guide_file").perform(context)
     robot_config = LaunchConfiguration("robot_config").perform(context)
-    butler_script_dir = LaunchConfiguration("butler_script_dir").perform(context)
     use_grpc = LaunchConfiguration("use_grpc")
 
     # 추가 설정 (RAG, Ollama 옵션 등)
@@ -72,159 +79,58 @@ def launch_setup(context, *args, **kwargs):
     ollama_options_json = LaunchConfiguration("ollama_options_json").perform(context)
 
     bringup_share = get_package_share_directory("robo_claw_bringup")
+    scenario_file = LaunchConfiguration("scenario_file").perform(context)
 
-    # 월드 이름에 따른 맵 파일 자동 설정
-    if sim_engine == "gz":
-        tb4_nav_share = FindPackageShare("turtlebot4_navigation")
-        default_map = PathJoinSubstitution([tb4_nav_share, "maps", world + ".yaml"])
-        camera_topic_val = "/oakd/rgb/preview/image_raw"
-    else:
-        tb3_nav_share = FindPackageShare("nav2_bringup")
-        default_map = PathJoinSubstitution([tb3_nav_share, "maps", "turtlebot3_world.yaml"])
-        camera_topic_val = "/camera/image_raw"
+    _validate_sim_engine(sim_engine)
+    # 지도/카메라는 robo_claw_sim 노드가 직접 발행한다(Gazebo 경로는 제거됨).
+    camera_topic_val = "/sim/camera/image_raw"
 
     if requested_camera_topic:
         camera_topic_val = requested_camera_topic
 
     nodes_to_launch = []
 
-    if sim_engine == "gz":
-        # --- Jazzy (Turtlebot4 + Gazebo Harmonic) ---
-        tb4_gz_share = FindPackageShare("turtlebot4_gz_bringup")
-        is_nav2 = use_nav2.perform(context).lower() == "true"
-        is_slam = use_slam.perform(context).lower() == "true"
-        localization = "true" if (is_nav2 and not is_slam) else "false"
-        final_map = map_file.perform(context)
-        if not final_map:
-            final_map = default_map.perform(context)
-
-        # TurtleBot4 Gazebo는 /cmd_vel에 TwistStamped를 사용한다.
-        custom_nav2_params = PathJoinSubstitution([bringup_share, "config", "nav2_params_gz.yaml"])
-
-        nodes_to_launch.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    PathJoinSubstitution([tb4_gz_share, "launch", "turtlebot4_gz.launch.py"])
-                ),
-                launch_arguments={
-                    "model": robot_model,
-                    "world": world,
-                    "nav2": "true" if is_nav2 else "false",
-                    "slam": "true" if is_slam else "false",
-                    "localization": localization,
-                    "map": final_map,
-                    "rviz": "true" if is_nav2 else "false",
-                    "params_file": custom_nav2_params,  # 커스텀 파라미터 적용
-                }.items(),
-            )
-        )
-    else:
-        # --- Humble (Turtlebot3 + Gazebo Classic) ---
-        tb3_gazebo_share = FindPackageShare("turtlebot3_gazebo")
-        actual_world = world if world != "warehouse" else "turtlebot3_world"
-        world_path = PathJoinSubstitution([tb3_gazebo_share, "worlds", actual_world + ".world"])
-
-        nodes_to_launch.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    PathJoinSubstitution(
-                        [tb3_gazebo_share, "launch", "robot_state_publisher.launch.py"]
-                    )
-                ),
-                launch_arguments={"use_sim_time": use_sim_time}.items(),
-            )
-        )
-
-        nodes_to_launch.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    PathJoinSubstitution(
-                        [FindPackageShare("gazebo_ros"), "launch", "gzserver.launch.py"]
-                    )
-                ),
-                launch_arguments={"world": world_path, "verbose": "true"}.items(),
-            )
-        )
-
-        nodes_to_launch.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    PathJoinSubstitution(
-                        [FindPackageShare("gazebo_ros"), "launch", "gzclient.launch.py"]
-                    )
-                ),
-                launch_arguments={"verbose": "true"}.items(),
-            )
-        )
-
+    if sim_engine == "stub":
+        # --- Gazebo 없는 기본 시뮬레이터 ---
+        # 운동학 세계 + 센서 합성 + NavigateToPose/Spin/FollowWaypoints 액션 서버를
+        # 한 노드에서 제공한다. GPU/distro별 Gazebo 자산이 필요 없다.
+        sim_parameters = {
+            "scenario_file": scenario_file,
+            "backend": LaunchConfiguration("sim_backend"),
+            "sim_viz": LaunchConfiguration("sim_viz"),
+            "publish_camera": LaunchConfiguration("sim_publish_camera"),
+            "camera_topic": camera_topic_val,
+            "camera_depth_topic": "/sim/camera/depth/image_raw",
+            "viewer": LaunchConfiguration("sim_viewer"),
+            "use_sim_time": False,
+            "serve_navigation": LaunchConfiguration("serve_navigation"),
+            "update_rate_hz": LaunchConfiguration("sim_update_rate_hz"),
+        }
         nodes_to_launch.append(
             Node(
-                package="gazebo_ros",
-                executable="spawn_entity.py",
-                arguments=[
-                    "-entity",
-                    "turtlebot3_waffle",
-                    "-file",
-                    PathJoinSubstitution(
-                        [tb3_gazebo_share, "models", "turtlebot3_waffle", "model.sdf"]
-                    ),
-                    "-x",
-                    "-2.0",
-                    "-y",
-                    "-0.5",
-                    "-z",
-                    "0.01",
-                ],
+                package="robo_claw_sim",
+                executable="sim_node",
+                name="robo_claw_sim_node",
                 output="screen",
+                parameters=[sim_parameters],
             )
         )
-
-        is_slam_str = "True" if use_slam.perform(context).lower() == "true" else "False"
-        if use_nav2.perform(context).lower() == "true":
-            nav2_bringup_share = FindPackageShare("nav2_bringup")
-            # 커스텀 파라미터 파일 경로 사용
-            custom_nav2_params = PathJoinSubstitution([bringup_share, "config", "nav2_params.yaml"])
-
-            nodes_to_launch.append(
-                IncludeLaunchDescription(
-                    PythonLaunchDescriptionSource(
-                        PathJoinSubstitution([nav2_bringup_share, "launch", "bringup_launch.py"])
-                    ),
-                    launch_arguments={
-                        "use_sim_time": use_sim_time,
-                        "slam": is_slam_str,
-                        "map": map_file if map_file.perform(context) != "" else default_map,
-                        "params_file": custom_nav2_params,
-                        "autostart": "True",
-                        "use_composition": "True",
-                        "use_rviz": "False",
-                    }.items(),
-                )
-            )
-            rviz_config_path = PathJoinSubstitution(
-                [nav2_bringup_share, "rviz", "nav2_default_view.rviz"]
-            )
-            nodes_to_launch.append(
-                Node(
-                    package="rviz2",
-                    executable="rviz2",
-                    name="rviz2",
-                    arguments=["-d", rviz_config_path],
-                    parameters=[{"use_sim_time": use_sim_time}],
-                    output="screen",
-                )
-            )
 
     # RoboClaw 핵심 노드들(agent_node, discovery_node, channel_node 등)을
     # robo_claw.launch.py를 인클루드하여 구동
     robo_claw_launch_file = PathJoinSubstitution([bringup_share, "launch", "robo_claw.launch.py"])
 
+    # stub 엔진의 sim_node 는 실시간(20Hz)으로 동작하고 /clock 을 발행하지 않는다.
+    # 이때 하위 스택에 use_sim_time:=true 를 넘기면 ROS 타이머가 전진하지 않아
+    # heartbeat 가 30초 뒤 watchdog 에 의해 노드가 종료된다.
+    stack_use_sim_time = "false"
+
     nodes_to_launch.append(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(robo_claw_launch_file),
             launch_arguments={
-                "use_sim_time": use_sim_time,
-                "run_core": "false",  # 시뮬레이션 환경에서는 core_node를 비활성화 (기존 sim launch 구조 유지)
+                "use_sim_time": stack_use_sim_time,
+                "run_core": LaunchConfiguration("run_core"),
                 "llm_provider": llm_provider,
                 "llm_model": llm_model,
                 "llm_tool_calling": LaunchConfiguration("llm_tool_calling"),
@@ -262,7 +168,6 @@ def launch_setup(context, *args, **kwargs):
                 "robot_limits_file": robot_limits_file,
                 "troubleshooting_guide_file": troubleshooting_guide_file,
                 "system_prompt_file": system_prompt_file,
-                "butler_script_dir": butler_script_dir,
                 "use_channel": use_channel,
                 "http_host": LaunchConfiguration("http_host"),
                 "http_port": LaunchConfiguration("http_port"),
@@ -362,7 +267,44 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("robot_model", default_value="standard"),
             DeclareLaunchArgument("world", default_value="warehouse"),
-            DeclareLaunchArgument("sim_engine", default_value="classic"),
+            DeclareLaunchArgument("sim_engine", default_value="stub"),
+            DeclareLaunchArgument(
+                "scenario_file",
+                default_value="",
+                description="sim_engine:=stub 에서 사용할 시나리오 YAML 경로",
+            ),
+            DeclareLaunchArgument("sim_update_rate_hz", default_value="20.0"),
+            DeclareLaunchArgument(
+                "sim_publish_camera",
+                default_value="false",
+                description="시뮬 카메라 RGB-D 발행(내장 검출기/vision 노드 입력용, MUJOCO_GL 필요)",
+            ),
+            DeclareLaunchArgument(
+                "sim_viewer",
+                default_value="false",
+                description="MuJoCo 대화형 뷰어 사용 여부(backend:=mujoco, DISPLAY 필요)",
+            ),
+            DeclareLaunchArgument(
+                "sim_viz",
+                default_value="false",
+                description="RViz 시각화용 마커(/sim/world_markers) 발행 여부",
+            ),
+            DeclareLaunchArgument(
+                "sim_backend",
+                default_value="kinematic",
+                description=(
+                    "RoboClaw 전용 시뮬레이터 백엔드: kinematic(기본, 외부 의존성 없음) "
+                    "| mujoco(선택, 접촉/카메라 확장 기반)"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "serve_navigation",
+                default_value="true",
+                description=(
+                    "시뮬레이터 내장 내비게이션 액션 서버(/navigate_to_pose 등) 사용 여부. "
+                    "실제 Nav2를 붙일 때는 false로 두어 액션 서버 이름 충돌을 피한다"
+                ),
+            ),
             DeclareLaunchArgument("use_nav2", default_value="false"),
             DeclareLaunchArgument("use_slam", default_value="false"),
             DeclareLaunchArgument("map", default_value=""),
@@ -372,6 +314,11 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument("discovery_log_interval_sec", default_value="600.0"),
             DeclareLaunchArgument("memory_path", default_value=""),
             DeclareLaunchArgument("rag_local_mirror", default_value=""),
+            DeclareLaunchArgument(
+                "robot_description_file",
+                default_value="",
+                description="URDF 파일 경로. 비우면 robot_config 설정의 robot_description_file을 사용",
+            ),
             DeclareLaunchArgument("use_vision", default_value="true"),
             DeclareLaunchArgument(
                 "vision_model_path", default_value="/ros2_ws/models/yolov8n.onnx"

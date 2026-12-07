@@ -116,11 +116,6 @@ func buildLocalLaunchArgs(lctx *LaunchContext) []string {
 		args = append(args, fmt.Sprintf("memory_path:=%s", filepath.Join(memoryDir, "memory.json")))
 	}
 
-	// Butler Scripts 디렉토리 — butler 로봇은 이 인자가 반드시 필요하다.
-	if dir := ResolveButlerScriptsDir(lctx.EnvMap, lctx.ProjectRoot); dir != "" && PathExists(dir) {
-		args = append(args, fmt.Sprintf("butler_script_dir:=%s", dir))
-	}
-
 	if lctx.RobotName != "" {
 		args = append(args, fmt.Sprintf("robot_config:=%s", lctx.RobotName))
 	}
@@ -185,6 +180,34 @@ func buildMergedEnv(ctx *wcli.Context, lctx *LaunchContext) []string {
 		env = append(env, fmt.Sprintf("LANGSMITH_WORKSPACE_ID=%s", lctx.ActiveConfig.LangsmithWorkspaceId))
 	}
 	logging.Debug("LangSmith 트레이싱 환경변수 주입 완료 (tracing=%t, project=%s)", lctx.ActiveConfig.LangsmithTracing, lctx.ActiveConfig.LangsmithProject)
+
+	// Langfuse 도 LangSmith 와 같은 규칙을 따른다. 캐시된 config.json/DTO 차이로 값이 사라질
+	// 수 있으므로 artifact .env 를 우선하고, JSON 값은 보조로만 사용한다. 서버가 마스킹
+	// sentinel("********")을 돌려줘도 이를 효과적인 key 로 주입하지 않는다.
+	if _, configured := lctx.EnvMap["LANGFUSE_TRACING"]; !configured {
+		if lctx.ActiveConfig.LangfuseTracing {
+			env = append(env, "LANGFUSE_TRACING=true")
+		}
+	}
+	for _, langfuseKey := range []struct {
+		envKey   string
+		artifact string
+		config   string
+	}{
+		{"LANGFUSE_PUBLIC_KEY", lctx.EnvMap["LANGFUSE_PUBLIC_KEY"], lctx.ActiveConfig.LangfusePublicKey},
+		{"LANGFUSE_SECRET_KEY", lctx.EnvMap["LANGFUSE_SECRET_KEY"], lctx.ActiveConfig.LangfuseSecretKey},
+	} {
+		artifactValue := strings.TrimSpace(langfuseKey.artifact)
+		configValue := strings.TrimSpace(langfuseKey.config)
+		if (artifactValue == "" || isRedactedSecret(artifactValue)) &&
+			configValue != "" && !isRedactedSecret(configValue) {
+			env = append(env, fmt.Sprintf("%s=%s", langfuseKey.envKey, configValue))
+		}
+	}
+	if lctx.ActiveConfig.LangfuseHost != "" {
+		env = append(env, fmt.Sprintf("LANGFUSE_HOST=%s", lctx.ActiveConfig.LangfuseHost))
+	}
+	logging.Debug("Langfuse 트레이싱 환경변수 주입 완료 (tracing=%t, host=%s)", lctx.ActiveConfig.LangfuseTracing, lctx.ActiveConfig.LangfuseHost)
 
 	// robo_claw_grpc FleetControl connector는 launch 인자가 아닌 RC_SKILLS_GUIDE_FILE 환경변수로
 	// capability manifest를 만든다. 서버 기본값(config/SKILLS.md)은 docker 모드의 /ros2_ws 기준
@@ -272,64 +295,28 @@ func applySimEnv(ctx *wcli.Context, lctx *LaunchContext, env []string) []string 
 		"PYTHONWARNINGS=ignore:setup.py install is deprecated",
 	)
 
-	if lctx.RosDistro == "jazzy" {
-		env = applyJazzySimEnv(ctx, lctx.ProjectRoot, env)
-	} else {
-		env = applyHumbleSimEnv(ctx, env)
-	}
-
-	logging.Debug("시뮬레이션 최적화 환경변수 설정 완료 (Distro: %s)", lctx.RosDistro)
-	rich.Println("[green]✔[/green] 시뮬레이션 최적화 환경변수 설정 완료 (Distro: %s)", lctx.RosDistro)
+	// Gazebo 경로 제거로 Gazebo 전용 환경변수는 주입하지 않는다. DDS 격리만 유지한다.
+	env = applySimDdsEnv(lctx, "131072B", "2097152B", env)
+	logging.Debug("시뮬레이션 DDS 환경변수 설정 완료")
 	return env
 }
 
-// applyJazzySimEnv Jazzy(Harmonic/Gazebo) 시뮬레이션 환경변수를 추가합니다.
-func applyJazzySimEnv(ctx *wcli.Context, projectRoot string, env []string) []string {
-	gzModelPath := filepath.Join(projectRoot, "install", "robo_claw_bringup", "share", "robo_claw_bringup", "models")
-	if cur := os.Getenv("GZ_SIM_RESOURCE_PATH"); cur != "" {
-		env = append(env, fmt.Sprintf("GZ_SIM_RESOURCE_PATH=%s:%s", cur, gzModelPath))
-	} else {
-		env = append(env, fmt.Sprintf("GZ_SIM_RESOURCE_PATH=%s", gzModelPath))
+// applySimDdsEnv 시뮬레이션 DDS 설정(도메인 격리 + loopback 바인딩)을 주입합니다.
+//
+// 시뮬레이션이 실기기와 같은 LAN/도메인에 있으면 실로봇의 액션·토픽을 발견하고,
+// 이미 죽은 참여자의 LAN 포트로 계속 쓰다 실패하는 로그(ddsi_udp_conn_write)가
+// 고속 토픽에서 폭주한다.
+func applySimDdsEnv(lctx *LaunchContext, maxMessageSize, whcHigh string, env []string) []string {
+	if os.Getenv("CYCLONEDDS_URI") == "" {
+		env = append(env, "CYCLONEDDS_URI="+CycloneDdsUri(maxMessageSize, whcHigh))
 	}
-	env = append(env, "QT_QPA_PLATFORM=xcb", "GZ_RENDERING_BACKEND=ogre2")
-
-	// GUI 캐시 정리
-	homeDir, _ := os.UserHomeDir()
-	gzCacheDir := filepath.Join(homeDir, ".gz", "sim")
-	_ = os.RemoveAll(gzCacheDir)
-	logging.Debug("Gazebo GUI 캐시 정리 완료: %s", gzCacheDir)
-	rich.Println("[cyan]ℹ[/cyan] Gazebo GUI 캐시 정리 완료 (%s)", gzCacheDir)
-
-	return env
-}
-
-// applyHumbleSimEnv Humble(Gazebo Classic) 시뮬레이션 환경변수를 추가합니다.
-func applyHumbleSimEnv(ctx *wcli.Context, env []string) []string {
-	env = append(env,
-		"RMW_IMPLEMENTATION=rmw_cyclonedds_cpp",
-		"CYCLONEDDS_URI=<CycloneDDS><Domain><General><MaxMessageSize>65535B</MaxMessageSize><FragmentSize>1300B</FragmentSize></General></Domain></CycloneDDS>",
-		"LIBGL_ALWAYS_SOFTWARE=1",
-		"MESA_GL_VERSION_OVERRIDE=3.3",
-		"MESA_GLSL_VERSION_OVERRIDE=330",
-		"OGRE_RTT_MODE=Copy",
-	)
+	env = append(env, "RMW_IMPLEMENTATION=rmw_cyclonedds_cpp")
 	if os.Getenv("ROS_DOMAIN_ID") == "" {
-		env = append(env, "ROS_DOMAIN_ID=30")
-	}
-	if os.Getenv("TURTLEBOT3_MODEL") == "" {
-		env = append(env, "TURTLEBOT3_MODEL=waffle")
-	}
-
-	// Gazebo Classic 기본 경로 보정
-	gazeboResourcePath := os.Getenv("GAZEBO_RESOURCE_PATH")
-	if !strings.Contains(gazeboResourcePath, "/usr/share/gazebo-11") {
-		if gazeboResourcePath != "" {
-			env = append(env, fmt.Sprintf("GAZEBO_RESOURCE_PATH=/usr/share/gazebo-11:%s", gazeboResourcePath))
-		} else {
-			env = append(env, "GAZEBO_RESOURCE_PATH=/usr/share/gazebo-11")
+		domain := DefaultSimDomainID
+		if lctx != nil {
+			domain = ResolveSimDomainID(lctx.EnvMap)
 		}
+		env = append(env, "ROS_DOMAIN_ID="+domain)
 	}
-
-	logging.Debug("Humble 시뮬레이션 환경 변수 적용 (RMW_IMPLEMENTATION=rmw_cyclonedds_cpp)")
 	return env
 }

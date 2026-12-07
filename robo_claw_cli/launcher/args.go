@@ -333,16 +333,22 @@ func resolveVisionModelPath(lctx *LaunchContext, requested string) string {
 }
 
 // BuildSimArgs 시뮬레이션 모드 전용 런치 아규먼트를 빌드합니다.
+//
+// Gazebo 엔진은 Jazzy(Harmonic)만 지원하고, `--engine stub` 은 Gazebo 없이 도는
+// 전용 시뮬레이터(robo_claw_sim)를 사용합니다. Humble(Gazebo Classic) 지원은 제거되어
+// 배포판에 따른 엔진 분기가 없습니다.
 func BuildSimArgs(lctx *LaunchContext) []string {
 	var args []string
 
-	simEngine := "classic"
-	if lctx.RosDistro == "jazzy" {
-		simEngine = "gz"
+	args = append(args, fmt.Sprintf("sim_engine:=%s", ResolveSimEngine(lctx.SimEngine)))
+
+	// 시나리오는 stub 엔진에서만 의미가 있다(월드·객체·기대치·실패 주입 정의).
+	if lctx.ScenarioFile != "" {
+		args = append(args, fmt.Sprintf("scenario_file:=%s", lctx.ScenarioFile))
 	}
-	args = append(args, fmt.Sprintf("sim_engine:=%s", simEngine))
 
 	// Slam이 Nav2보다 우선: Slam 활성화 시 Nav2도 함께 활성화됩니다.
+	// stub 엔진은 자체 내비게이션 액션 서버를 기본 제공하므로 이 인자는 무시된다.
 	if lctx.Slam {
 		args = append(args, "use_slam:=true", "use_nav2:=true")
 	} else if lctx.Nav2 {

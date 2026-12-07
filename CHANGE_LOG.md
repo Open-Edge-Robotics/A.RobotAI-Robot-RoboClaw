@@ -1,14 +1,355 @@
 # RoboClaw 변경 이력 (CHANGE_LOG)
 
 ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신 항목이 위에 온다.
-각 항목은 커밋 히스토리와 실기 검증 리포트(`validation/talk/` 리포트)를 근거로 정리했다.
+각 항목은 커밋 히스토리와 실기 검증 결과를 근거로 정리했다. 실기 검증 리포트 원본은
+AGENTS.md §12.1(세션 산출물·점검 보고서 커밋 금지)에 따라 저장소에 두지 않으므로,
+아래 항목의 검증 서술은 실행 일자와 결과 수치만 남긴다.
 
 ## 2026-12-07 — FleetControl 원격 Task 취소
 
 - **Added**: FleetControl `CancelTaskCommand`가 실행 중인 명령을 task_id로 찾아 중단합니다. 자연어 `ExecuteTask`는 action goal을 cancel하고(`RoboClawGrpcNode.cancel_execute_task_goal`), 서비스라 취소할 수 없는 `ExecuteSkill`은 로봇에 있는 선점 정지 스킬로 동작을 멈춥니다. 실행 중 행동별 정지(`autonomous_act`→`stop_autonomous`, `patrol`→`stop_patrol`, `explore`→`stop_explore`, `monitor_detection`→`stop_monitor`), `stop_cloid_motion`, `stop` 순서이며 `query_state` 스킬 목록에 있는 것만 실행합니다. 목록을 모르면 행동별 정지와 `stop`만 시도합니다.
 - **Changed**: 한 단계라도 효과가 있으면 취소 응답이 성공이고, 취소된 명령의 최종 결과에 `error_code=CANCELLED`를 붙여 Maestro가 Task를 `CANCELLED`로 기록합니다. 실행 중인 명령이 없으면 `TASK_NOT_RUNNING`, 아무 단계도 효과가 없으면 `CANCEL_FAILED`를 반환하고 결과를 바꾸지 않습니다. 커넥터는 `execute_task`·`execute_skill` handler에 task_id를 전달하고, `call_execute_task`는 수락된 goal handle을 `on_goal`로 넘깁니다.
 - **제한**: 정지 스킬이 없는 동작(매니퓰레이션 등)은 끝날 때까지 기다립니다. 실행 중인 스킬 스레드 자체는 강제 종료하지 않으며, 정지 스킬로 하위 Nav2 goal·회전·모션이 끝나야 결과가 돌아옵니다. pause·resume은 지원하지 않습니다.
-- **검증**: `robo_claw_grpc` 커넥터 테스트 23개(신규 취소 테스트 7개)를 생성된 `fleet_control_pb2` 임시 복사본에서 검증합니다. ROS 워크스페이스가 빌드되지 않아 `task unit-test`와 실제 ROS action cancel·실기 정지는 미검증입니다. Maestro 쪽 BT halt·원격 취소 연동은 Maestro 저장소 `docs/BT_STAGE1_REACTIVE_CHANGES.md`에 정리했습니다.
+- **검증**: `robo_claw_grpc` 커넥터 테스트 34개(신규 취소 테스트 7개, upstream 병합 후)를 생성된 `fleet_control_pb2` 임시 복사본에서 검증합니다. ROS 워크스페이스가 빌드되지 않아 `task unit-test`와 실제 ROS action cancel·실기 정지는 미검증입니다. Maestro 쪽 BT halt·원격 취소 연동은 Maestro 저장소 `docs/BT_STAGE1_REACTIVE_CHANGES.md`에 정리했습니다.
+
+## 2026-11-20 — Ollama 클라우드 모델에서 `num_predict: -1` 이 400 오류로 거부되던 문제 수정
+
+- **Fixed**: `RC_OLLAMA_OPTIONS_JSON` 의 `num_predict: -1`(로컬 추론에서 "무제한")을 `gemma4:31b-cloud` 같은 클라우드 모델에 그대로 보내면 요청이 ollama.com 프록시로 전달되며 `max_tokens` 로 변환되고, `max_tokens must be positive, got: -1`(HTTP 400)로 거부되어 `Failed to obtain LLM plan` 으로 에이전트가 응답하지 못했습니다. 같은 옵션에서 `num_predict` 만 빼면 정상 응답하는 것을 `POST /api/chat` 으로 확인했습니다.
+- **Changed**: `OllamaBridge` 가 옵션을 정규화합니다. 대상이 클라우드(`*:cloud`·`*-cloud` 태그 또는 `base_url` 이 `ollama.com`)일 때만 0 이하 `num_predict` 를 제거하고 서버 기본값을 쓰며, 로컬 모델의 `-1`(무제한)은 그대로 전달합니다. 클라우드 판정·정규화는 `ollama.py` 의 `_is_cloud_target`/`_sanitize_options` 로 분리했습니다.
+- **Docs**: `.env.example` 의 `num_predict` 설명에 클라우드 모델 제약(400 오류, 자동 제거, 상한이 필요하면 양수 사용)을 추가했습니다.
+- **검증**: 신규 `test_llm_bridge.py` 5건(클라우드 태그별 제거, 양수 유지, 로컬 `-1` 유지, `ollama.com` base_url, 클라이언트 전달 옵션)과 파일 전체 32건 통과. `src/robo_claw_agent/tests/` 2261건 통과(2 skip·136 deselected), `ruff check`·`ruff format --check` 통과. 로컬 데몬을 통한 `gemma4:31b-cloud` 실호출(`chat`, `chat_with_tools`)이 HTTP 200 으로 응답함을 확인했습니다. `task unit-test` 는 이 호스트에서 `.venv` 에 `lark` 가 없어 bringup 테스트 collection 단계에서 실패하며(변경과 무관한 환경 문제), 실기 로봇 검증은 **미실시**입니다.
+
+## 2026-11-20 — Butler 로봇 프로필과 전용 스크립트 스킬 제거
+
+- **Removed**: Butler 로봇을 더 이상 운용하지 않으므로 로봇 프로필(`butler_config.yaml`, `ROBOT_LIMITS.butler.json`, `SKILLS.butler.md`)을 삭제했습니다. `robot_config` 선택지에서도 빠지므로 launch 와 `rclaw` 는 `stretch3`·`former`·`former_arm`·`cloid`·`sim` 만 받습니다.
+- **Removed**: Butler 전용 스킬 모듈(`butler_skill.py`)과 `list_butler_scripts`·`run_butler_script` 를 삭제했습니다. 스킬 카탈로그, 읽기 전용/종결 스킬 목록, 프롬프트 스킬 안내, 태스크 큐 분류에서도 함께 빠집니다. `tidy_home` 은 Butler 정리 스크립트 대신 기억된 장소 기반 순회만 사용합니다.
+- **Removed**: `butler_script_dir` 파라미터와 launch 인자, 스크립트 폴더 `SKILLS.md` 자동 주입(`load_script_skills_guide`), 파일 경로 허용 목록의 Butler 스크립트 폴더 조건을 제거했습니다. 파일 스킬의 허용 경로는 `/tmp` 와 `agent_workspace_dir` 뿐입니다.
+- **Removed**: Docker 실행 경로의 Butler 마운트(`RC_BUTLER_SCRIPTS_DIR`, `RC_BUTLER_SOURCE_DIR`, `--butler-scripts`, `--butler-source`)와 `rclaw` 의 Butler 스크립트/소스 경로 해석·설정 요약 행을 제거했습니다.
+- **Changed**: 문서와 예시에서 `butler` 프로필 예시를 기존 프로필(`former`, `former_arm`)로 바꿨습니다. 동료 로봇 예시 이름도 같은 규칙을 따릅니다.
+- **검증**: `task lint`(ruff check/format, 스킬 카탈로그, 프롬프트 톤, Dockerfile 의존성, `go vet`) 통과, `task unit-test` 3613건 통과(5 skip·177 deselected), `task test-cli` Go 테스트 통과, `task contract-check` 통과. 빌드는 `task build` 로 13개 패키지를 재생성했습니다. `colcon test`(bringup/agent) 는 이 개발 호스트의 빌드 설정에서 install PYTHONPATH 가 테스트 환경에 포함되지 않아 ROS 마커 테스트가 collection skip 되었으므로 **실기·ROS 2 통합 검증은 미실시**입니다.
+
+## 2026-11-20 — 마지막 위치를 RAG 대신 파일로 저장하고 former nav2 초기 위치로 자동 반영
+
+- **Changed**: 에이전트의 마지막 위치(x, y, yaw)를 RAG 레코드(`type=last_pose`) 대신 메모리 디렉터리의 `last_pose.yaml` 로 저장합니다(컨테이너 `/ros2_ws/memory`, rclaw CLI 가 이미 rw 로 마운트하는 경로라 새 마운트 없음). 임베딩 호출·전체 스캔이 없어지고, `enable_rag=false` 여도 재기동 후 남습니다. 임시 파일 → fsync → rename 으로 원자적으로 씁니다.
+- **Added**: former nav2 기동 스크립트(`former/former0045`, `former/former0047` 의 `run_former_env.sh nav2`)가 `last_pose.yaml` 을 AMCL 초기 위치로 씁니다. 저장 당시 맵이 기동 맵과 다르거나 값이 깨졌으면 기존 `initpose.md` 로 폴백합니다. `RC_INITPOSE_SOURCE`(`auto`/`last_pose`/`initpose`/`none`), `RC_LAST_POSE_FILE`, `RC_LAST_POSE_MAX_AGE_H` 로 제어하며, systemd nav unit 에 `RC_LAST_POSE_FILE` 을 넣습니다(`install_autostart.sh`).
+- **Changed**: `/amcl_pose` 공분산이 수렴(위치 σ ≤ 0.5 m, 방향 σ ≤ 0.5 rad)했을 때만 저장하고, 미수렴 pose 는 메모리 최신값으로도 쓰지 않습니다. 맵 이름은 `/map_server` `yaml_filename` 으로 기록합니다. 정지 중에는 시간이 흘러도 다시 쓰지 않습니다(이동·회전 임계 + 최소 15초 간격).
+- **Removed**: `remember_last_pose`/`read_last_pose`(RAG) 경로. 기존 DB 에 남은 `last_pose` 레코드는 장소 검색 제외 목록에 그대로 두어 영향이 없습니다.
+- **검증**: ROS 2 jazzy 컨테이너에서 `test_last_pose_memory.py`·`test_navigation_lifecycle_and_safety.py`·`test_planner_location_routing.py`·신규 `test_former_nav_initpose.py`(가짜 docker 로 0045/0047 스크립트의 params 주입 확인) 통과. **former 실기에서 nav 재기동 후 `/amcl_pose` 가 저장값과 일치하는지는 미검증**입니다(로봇 외부 반출 중).
+
+## 2026-11-19 — 대시보드 메시지 전송이 동작하지 않던 문제(웹 리소스 404) 수정
+
+- **Fixed**: 대시보드 웹 UI 에서 에이전트 메시지 전송이 전혀 동작하지 않던 문제를 수정했습니다. 원인은 코드가 아니라 **설치본이 오래된 것**이었습니다. `install/robo_claw_dashboard/share/robo_claw_dashboard/web/assets/` 가 2026-11-18 빌드 시점의 symlink 트리로 남아 이후 추가된 `chat_view.js` · `localization.js` 가 설치되지 않았고, 브라우저는 `/assets/chat_view.js` 404 를 받아 `window.RcChatView` 가 `undefined` 가 되었습니다. 그 상태에서 `app.js` 의 submit 핸들러가 `view.pendingView()` 를 호출해 `TypeError: Cannot read properties of undefined (reading 'pendingView')` 로 죽어 HTTP 요청 자체가 나가지 않았습니다(`fetchJson` 호출 전 예외).
+- **Changed**: 채팅 전송 배선을 `web/assets/chat_view.js` 의 `bindSubmit` 으로 옮겨 폼·입력·결과 노드와 fetch 구현을 주입받게 했습니다. 전송 중에는 결과 영역에 `전송 중…` 을 표시하고 **전송 버튼을 비활성**해 중복 전송을 막고, 빈 입력은 HTTP 요청 없이 경고만 표시하며, 접수(성공·미확인) 시 입력창을 비우고 실패 시에는 재전송할 수 있도록 입력을 보존합니다.
+- **Fixed**: `RcChatView` 를 사용할 수 없으면 전송 영역에 사유와 조치(`chat_view.js` 로드 실패 → 패키지 재빌드 후 새로고침)를 남깁니다. 조용한 `TypeError` 대신 화면에서 원인을 알 수 있습니다.
+- **Added**: `domain/paths.py` 에 `referenced_web_assets` · `missing_web_assets` 를 두고, `index.html` 이 참조하는 `/assets/*` 중 설치본에 없는 항목을 대시보드 노드가 기동 시 `WARN` 으로 남깁니다. 같은 유형(설치 누락 → 404 → 패널만 조용히 고장)을 브라우저 콘솔 없이도 알 수 있습니다.
+- **검증**: 설치본에 `chat_view.js`·`localization.js` 가 포함되도록 `colcon build --symlink-install --packages-up-to robo_claw_dashboard` 를 실행했고, 설치된 정적 루트로 실제 `ThreadingHTTPServer` 를 띄워 `GET /assets/chat_view.js` → 200(`application/javascript`), `GET /assets/localization.js` → 200, `POST /api/chat`(control 토큰) → 200 `{"success": true, ...}`, 토큰 없음 → 401 을 확인했습니다. 테스트는 대시보드 `test_paths.py`/`test_chat_send_js.py`/`test_chat_view_js.py`/`test_cooperation_dom.py` 68건 통과, 신규 `test_chat_send_js.py` 9건과 웹 리소스 누락 점검 5건을 추가했습니다. `ruff check`·`ruff format --check` 통과. 실기(cloid2 등) 브라우저에서 새 이미지로 전송이 되는 것은 **미검증**입니다.
+
+## 2026-11-19 — 로봇별 초기 위치 방식 분리(AMCL·CLOiD)와 화면 구분
+
+- **Fixed**: former 로봇(AMCL)에서 대시보드 초기 위치 설정이 실패하던 회귀를 수정했습니다. 직전 변경이 “LIO 상태 토픽 이름이 있고 `lio_fr_system_msgs` 가 빌드되었으면 LIO” 로 판단했는데, 대시보드 노드 기본 파라미터에 `/lio_node/status` 가 들어 있고 인터페이스 패키지도 모든 로봇 워크스페이스에 빌드되어 **AMCL 로봇도 LIO 로 오인**해 `/switch_mode` 시드 경로로 빠졌습니다(서비스가 없어 503/409).
+- **Changed**: 초기 위치 적용 경로를 설정으로 정합니다. 새 파라미터 `initial_pose_mode`(기본 `auto`)를 추가하고, `auto` 는 `robot_config` 프로필로 `cloid` → `lio`, 그 외(former·butler·stretch 등) → `amcl` 을 고릅니다. `cloid_config.yaml` 은 `initial_pose_mode: "lio"` 를 명시했습니다. 알 수 없는 값은 `auto` 로 처리하고 기동 시 경고를 남깁니다.
+- **Changed**: `GET /api/localization` 이 `initial_pose_source`(`lio`|`amcl`)를 함께 돌려주고, 웹 UI 가 이 값으로 화면을 나눕니다. 지도 카드 헤더의 위치추정 방식 배지(AMCL/LIO), AMCL 로봇에서 LIO 지도 카드 숨김(사용할 수 없는 제어와 "상태 미수신" 표시 제거), 초기 위치 확인 대화상자·결과 문구(AMCL "설정", LIO "시드 전송/위치추정 재시작")를 분리했습니다.
+- **Verification**: 대시보드 테스트 995건 통과(신규: 초기 위치 모드 해석·스냅샷 `initial_pose_source`·JS 소스 해석과 배지/카드 숨김 배선), `ruff check`/`ruff format --check` 통과. former0047 실기에서 `/switch_mode` 서비스 부재와 `lio_node` 부재를 확인해 원인을 확정했으며, **수정 이미지로 former 실기에서 초기 위치 설정이 되는지는 미검증**입니다(재배포 필요).
+
+## 2026-11-19 — CLOiD 대시보드 초기 위치 설정이 적용되지 않던 문제 수정
+
+- **Fixed**: CLOiD 에서 대시보드 `초기 위치 설정`(지도 클릭)이 적용되지 않던 문제를 수정했습니다. 실기(cloid2, 2026-11-19)에서 `/initialpose` 를 발행하면 `lio_node` 가 `/lio_node/status` 를 `relocalizing_pose` 로 바꾸기만 하고 재위치추정을 완료하지 않아 **`ready` 로 돌아오지 않고 위치도 바뀌지 않았습니다**(같은 시드를 다시 보내도 동일, 3분 이상 유지). 반면 `/switch_mode`(`mode=localization`, `set_initial_pose=true`, `initial_pose`)는 즉시 `relocalizeFromGuess success` 로 끝나는 것을 확인했습니다.
+- **Changed**: 대시보드는 LIO 로봇(`lio_status_topic` + `lio_fr_system_msgs` `/switch_mode` 가 모두 구성된 경우, `RosBackend.initial_pose_semantics() == "lio"`)에서 `POST /api/initial_pose` 를 **현재 적용된 지도 + 시드 좌표의 `/switch_mode`** 로 처리하고 **202 접수**를 돌려줍니다. `LocalizationSwitchService.submit_initial_pose` 가 기존 단일 워커 큐(지도 전환과 동시 1건)를 그대로 쓰므로 지도 전환과 초기 위치 시드가 겹치지 않습니다. AMCL 로봇은 기존처럼 `/initialpose` 발행 + 200 응답입니다.
+- **Changed**: 적용된 지도를 알 수 없으면(대시보드 재시작 후 등) `/initialpose` 를 발행하지 않고 409로 거부합니다. 지도 없이 토픽만 보내면 상태만 `relocalizing_pose` 로 남아 이후 주행이 막히기 때문입니다. 성공한 localization 전환의 지도는 서비스가 기억해(`current_map` 도 그 값을 우선) 재사용하고, 매핑 모드로 전환하면 지웁니다.
+- **Changed**: 웹 UI 는 202 접수를 `접수됨(202)` 으로 표시하고 "완료는 지도 패널의 위치추정 상태로 확인"하도록 안내합니다(접수 ≠ 적용 완료, 시드는 LIO 스캔 정합으로 보정될 수 있음).
+- **검증**: cloid2 실기에서 `/initialpose` 발행 → `[InitialPoseCallback]` 로그 + `status -> relocalizing_pose` 후 완료 없음(3분 이상), `/switch_mode` 시드 주입 → `relocalizeFromGuess success` + `ready` 복귀를 확인했습니다. 대시보드 테스트 968건 통과(신규 10건: 시드 검증·지도 요구·lease/busy 차단·202 라우팅·LIO 경로 라우팅), `ruff check`/`ruff format --check` 통과. **신규 코드가 탑재된 대시보드 이미지로 실기에서 버튼을 눌러 적용되는 것은 미검증**입니다(로봇은 기존 이미지로 기동 중).
+
+
+## 2026-11-19 — 대시보드 메시지 실행 예산과 응답 상한 분리
+
+- **Fixed**: 대시보드 메시지창의 `ExecuteTask` goal 에 RPC 상한인 `request_timeout_sec`(기본 30초)이 **작업 예산으로 전달**되던 문제를 수정했습니다. 에이전트는 `goal.timeout_sec` 을 작업 예산으로 쓰므로(`agent_node/execution.py`), LLM 계획 기본 120초·지도 이동 180초보다 짧은 30초에서 에이전트가 "시간 초과"로 abort 될 수 있었습니다. 이제 일반 채팅은 `chat_task_timeout_sec`(기본 600.0, 에이전트 기본값과 동일)을 예산으로 보내고, HTTP 응답 대기 상한은 `chat_result_wait_sec`(기본 60.0)으로 따로 둡니다. `request_timeout_sec` 은 action 서버 연결·goal 응답 대기 같은 조회/RPC 상한으로만 남습니다.
+- **Changed**: `RosBackend.send_chat` 은 `timeout_sec` 을 주지 않은 일반 채팅에만 분리된 두 값을 쓰고, 지도 이동은 호출자가 준 180초를 예산·대기 상한에 그대로 사용합니다(기존 계약 유지). 대기 상한을 넘기면 goal 을 취소하지 않고 `unknown: true` 로 돌려주는 동작은 그대로입니다.
+- **Changed**: `cloid_config.yaml` 의 `robo_claw_dashboard_node` 섹션에 두 값을 명시하고, `docs/DASHBOARD.md` 메시지 전송 절에 용도별 표(`request_timeout_sec`/`chat_task_timeout_sec`/`chat_result_wait_sec`)를 추가했습니다.
+- **검증**: `task verify` 통과(3579 passed), `task lint`·`task contract-check` 통과. 어댑터 테스트에 `test_legacy_chat_sends_task_budget_not_rpc_timeout`(예산 600초 전달, 대기 상한 초과 시 미확인·goal 미취소) 추가, 지도 이동 테스트에 예산 전달 단언을 보강했습니다. 기존 레거시 테스트가 30초를 실제로 기다리던 시간도 0.1초로 줄었습니다(테스트 31.4s → 1.4s). 실기에서 30초를 넘는 작업이 600초 예산으로 끝까지 수행되는지는 **미검증**입니다.
+
+## 2026-11-19 — 대시보드 메시지 전송 결과 미확인 표기
+
+- **Fixed**: 대시보드 메시지창(`POST /api/chat`)이 결과 대기 상한(기본 30초)을 넘기면 웹 UI 에 `실패: 태스크 결과 대기 타임아웃` 만 남아, 에이전트가 계속 동작하는 동안에도 실패로 보이던 문제를 수정했습니다. 이 경로는 goal 을 취소하지 않으므로(`ros_adapter.send_chat` 의 `on_event is None` 분기) 반환 dict 에 `unknown: true` 를 함께 싣고, `DashboardService.send_message` 가 같은 키를 그대로 전달합니다. 웹은 이를 "결과 미확인" 경고로 표시하고 에이전트 상태·현재 스킬·로그에서 확인하도록 안내합니다(신규 `web/assets/chat_view.js`).
+- **Changed**: 채팅 결과 문구를 `chat_view.js` 의 순수 함수(`resultView`, `pendingView`)로 분리해 node 테스트로 고정했습니다. 성공/실패 접두어와 클래스는 유지하고, 미확인 응답만 `text-warning` 으로 구분합니다. `index.html` 에 해당 스크립트를 추가했습니다.
+- **Changed**: `docs/DASHBOARD.md` 메시지 전송 절에 `unknown` 계약(미확인 ≠ 실패, 자동 재전송 금지, 최종 판단은 이후 관측)을 추가했습니다.
+- **검증**: `task verify` 통과(3579 passed), `task lint`·`task contract-check` 통과. 신규 JS 테스트 `test_chat_view_js.py` 7건, 서비스 테스트 2건 추가, 어댑터 기존 계약 테스트 1건 갱신. 에이전트가 30초를 넘겨 실제로 계속 실행되는 상황의 실기 확인은 **미검증**입니다.
+
+## 2026-11-19 — 정리 시연 STOP 누락 경로 보강(joint 제어 복귀 보장)
+
+- **Fixed**: 시연 모션 뒤 `MotionCmd STOP` 이 발행되지 않아 tofu `joint_motion_controller` 가 active 로 남던 잔여 경로를 막았습니다. `publish_motion_stop` 은 Motion Player 구독자를 확인하지 못해도(디스커버리 지연·QoS 불일치·vendor 재시작) STOP 을 **best-effort 로 발행**하고, 전달 미확인은 발행 실패와 구분해 `demo_stop.note=motion_player_unconfirmed` 로 남깁니다(종전에는 `motion_player_unavailable` 로 보고하고 발행하지 않았습니다).
+- **Fixed**: `execute_cloid_motion` 이 거부·예외·타임아웃으로 끝난 경우에도 `MotionCmd START` 가 이미 발행됐을 수 있으므로 시연 세 경로(`cleanup_demo`, `tidy_home` 로컬 시연, `tidy_home` LLM 결정 분기)가 **대기 없이(`wait_sec=0`) STOP 을 1회 발행**합니다. 이 경로에서는 cue 를 보내지 않고, 실패 결과에 `demo_stop` 을 함께 싣습니다. `tidy_home` 은 `_stop_demo_motion` 헬퍼로 관측 문구까지 통일했습니다.
+- **Changed**: `stop_after_demo` 반환 dict 에 전달 미확인 안내용 `note`(선택)를 추가하고 `docs/CLOiD_GUIDE.md` 에 STOP 보장 계약(성공·실패 경로, cue 미전송 조건)을 반영했습니다.
+- **검증**: `test_cloid_motion_skill.py`(구독자 미확인 시 STOP 발행 2건), `test_cleanup_demo_stop.py`(note 전달, `cleanup_demo` 실패·예외 시 STOP 2건), `test_tidy_home_demo_signal.py`(로컬 시연 실패·예외, LLM 결정 분기 실패 시 STOP 3건) 신규 7건을 포함해 시연·정리·자율 관련 505건 통과, `ruff check`·`ruff format --check` 통과. 실기에서 STOP 이 vendor hold 컨트롤러로 복귀하는지와 구독자 미확인 상황의 실제 발행 도달은 **미검증**입니다.
+
+## 2026-11-19 — Langfuse 병행 트레이싱 지원, 계약 2.14.0 동기화
+
+- **Added**: LLM 트레이싱 계층을 facade + 백엔드 구조로 분리하고 **Langfuse(2.x)** 백엔드를 추가했습니다. `tracing.py` 는 공개 API(`traceable`, `wrap_openai_client`, `record_generation_usage`, `current_trace_ids`, `init_tracing`, `flush_tracing`, `redact_trace_data`)와 공통 redaction 만 담당하고, 백엔드는 `tracing_backends/{base,langsmith_backend,langfuse_backend}.py` 에 격리했습니다. 두 백엔드는 독립 컨텍스트 스택을 쓰므로 `LANGSMITH_TRACING` 과 `LANGFUSE_TRACING` 을 동시에 켜면 한 번의 LLM 호출이 양쪽에 각각 기록됩니다.
+- **Changed**: Langfuse 는 `langfuse.openai` 로 `openai` 모듈을 전역 monkeypatch 하지 않고, 브리지 메서드에 이미 적용된 `traceable` 계측을 `observe(as_type="generation")` 으로 매핑하며 토큰 사용량은 `record_generation_usage` 로 `usage_details` 에 기록합니다. 사내 서버가 **Langfuse 2.95.11(v2)** 이고 v2 에는 OTEL 수집 엔드포인트가 없으므로 SDK 를 `langfuse>=2.60,<3`(`Dockerfile` 은 `==2.60.10`)으로 고정했습니다. v3 서버로 이전할 때는 `langfuse_backend.py` 한 파일만 교체합니다.
+- **Changed**: `LANGFUSE_TRACING=true` 이고 `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` 가 모두 있을 때만 계측을 겁니다. 키가 없으면 2.x 클라이언트가 비활성 상태로 매 호출 ERROR 로그를 남기기 때문입니다. Langfuse 에는 프로젝트 이름 환경변수가 없고 **API 키가 프로젝트를 결정**하며, 자체 서버는 `LANGFUSE_HOST` 로 지정합니다.
+- **Changed**: 공유 contract 를 **2.14.0** 으로 동기화했습니다. registry 에 `langfuse.tracing`(boolean, `LANGFUSE_TRACING`), `langfuse.public_key`(secret, `LANGFUSE_PUBLIC_KEY`), `langfuse.secret_key`(secret, `LANGFUSE_SECRET_KEY`), `langfuse.host`(`LANGFUSE_HOST`)가 추가되어 `contracts/*`·`config-schema/generated/*`·`robo_claw_cli/contract/runtime_config_generated.go`·`src/robo_claw_bringup/launch/_generated_runtime_config.py` 를 CLI 로 재생성했습니다. 네 필드 모두 launch 인자·ROS 파라미터 없이 환경변수로만 전달됩니다.
+- **Changed**: `.env.example` 에 Langfuse 섹션(게이트·키·`LANGFUSE_HOST`, SDK 자체 변수 주석)을 추가하고, `docs/LANGSMITH_INTEGRATION.md` 를 `docs/LLM_TRACING.md` 로 이름을 바꿔 LangSmith·Langfuse 통합 문서로 재작성했습니다. `README.md`·`docs/TECHNICAL_DOCUMENT.md`·`docs/CLEANUP_RUN_METRICS.md`·`docs/SYSTEM1_FAST_ROUTER_DESIGN.md` 의 참조를 갱신했습니다.
+- **Changed**: `robo_claw_cli` 가 Langfuse 값을 소비합니다. `RoboClawConfig` 에 `langfuse_tracing`/`langfuse_public_key`/`langfuse_secret_key`/`langfuse_host` 를 추가하고, `buildMergedEnv` 는 LangSmith 와 같은 규칙(artifact `.env` 우선, config JSON 은 fallback, 마스킹된 `********` 값은 주입 금지)으로 `LANGFUSE_*` 를 `ros2 launch` 프로세스 환경으로 넘깁니다. `./rclaw config-effective` 는 `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` 를 시크릿으로 마스킹하고, 설정 요약에 “Langfuse 트레이싱 / 프로젝트(host)” 행을 표시합니다.
+- **검증**: `./rclaw contract check`(lock 2.14.0·`.env.example` 문서화·생성물 drift) 통과, `go vet ./...`/`go test ./...` 통과, 변경한 Go 파일의 `gofmt -l` 클린, `ruff check src/` 통과. Langfuse 2.95.11 서버로의 실제 업로드와 실기 로봇 검증은 미실시입니다.
+
+## 2026-11-18 — 대시보드에서 CLOiD 저장 지도 적용과 위치추정 시작
+
+- **Added**: 대시보드 지도 패널에 지도 목록·`지도 적용 / 위치추정 시작`·`현재 위치로 초기 위치 설정`을 추가하고, `GET /api/localization`·`POST /api/localization/switch` API 를 추가했습니다. 전환은 202 로 접수하고 단일 워커 스레드가 `/switch_mode`(`lio_fr_system_msgs/srv/SwitchMode`)를 호출하며, 3D 맵 로드까지의 진행은 `/lio_node/status`(`loading_map`→`relocalizing_pose`→`loading_grid_map`→`ready`)로 표시합니다.
+- **Added**: `src/lio_fr_system_msgs`(upstream `lio_fr_system_msgs` 와 와이어 호환 서브셋, `SwitchMode.srv` only)를 추가했습니다. `task_manager_msgs`·`tofu_msgs` 와 같은 vendored 인터페이스 방식이며, 필드 구성이 달라지면 type hash 불일치로 서비스 연결이 거부됩니다.
+- **Changed**: 대시보드 노드에 `lio_status_topic`·`switch_mode_service`·`localization_map_dir`·`localization_map_names_json`·`switch_mode_timeout_sec`·`initialpose_covariance` 파라미터를 추가하고, launch 가 로봇 프로필(`<robot>_config.yaml`)의 `robo_claw_dashboard_node` 섹션을 대시보드 노드에도 전달하도록 했습니다. `cloid_config.yaml` 에 해당 섹션을 추가했습니다.
+- **Changed**: `POST /api/initial_pose` 는 `/lio_node/status` 가 `mapping` 이면 발행 전에 거부합니다(CLOiD LIO 는 localization 모드에서만 `/initialpose` 를 소비). 공분산은 `initialpose_covariance`(기본 0.05)로 조정할 수 있습니다.
+- **Changed**: 지도 이름은 `localization_map_names_json` allowlist(또는 `localization_map_dir` 하위 디렉터리)에 있는 값만 허용하고, 경로 구분자·`..`·공백이 들어간 이름은 거부합니다. `confirm=true` 없는 요청, 지도 목표 이동 lease 보유 중 요청, 이미 진행 중인 요청은 접수하지 않습니다.
+- **검증**: `task lint` 통과. 신규 테스트는 도메인 `test_localization_mode.py` 47건, 서비스 `test_localization_switch_service.py` 11건·`test_localization_service.py` 9건, HTTP `test_localization_http.py` 9건, 디렉터리 스캔 `test_localization_map_dir.py` 3건, JS `test_localization_js.py` 18건이며, 대시보드 기존 테스트(`test_localization.py`·`test_service.py`·`test_http_router.py`·`test_http_handlers.py`·`test_map_goal_http.py`)와 함께 204건 통과했습니다. cloid2 실기에서 `/switch_mode` 호출·맵 교체 표시는 **미검증**이며, `lio_fr_system_msgs` 빌드와 지도 디렉터리 마운트가 배포 선행 조건입니다.
+
+## 2026-11-18 — 정리 시연 모션 요청 직후 TCP/UDP cue 전송
+
+- **Added**: 시연 모션 명령이 실제로 발행된 직후 설정된 외부 장비로 UTF-8 바이트를 **1회** 전송합니다(`cloid_demo_signal_*` 파라미터). `cleanup_demo`(모션 요청 직후)와 `tidy_home` 로컬 시연(`demo_motion_executed` 직후)이 같은 cue 를 쓰며, 목적지와 payload 는 로봇 프로필 값만 사용하고 LLM/요청 메시지로 바꿀 수 없습니다. 기본값은 **활성**이며 목적지는 시연 장비 `192.168.50.86:5005`, payload 는 `shoe pick`(개행 없음)입니다. `cloid_config.yaml` 에 같은 값을 명시해 두었고, 끄려면 `cloid_demo_signal_enabled: false` 로 둡니다.
+- **Changed**: cue 전송·관측·로그 처리를 `skills/cleanup/signal.py`(`emit_demo_signal`)로 모아 두 경로가 같은 형식을 쓰도록 했습니다.
+- **Fixed**: `tidy_home`의 `demo_motion_executed`가 `_PROCESSED_PLACE_STATUSES`에 없어 시연 실행이 `status=failed`로 표시되던 문제를 수정했습니다(처리 완료로 보고하고 "실제 물체 정리 완료 아님" 문구 유지).
+- **Added**: 신발·신발장(`신발`, `신발장`, `shoe` 등) 시연 요청은 **모션 전에 지정한 절대 방위로 정렬**합니다(`cloid_demo_shoe_heading_deg`, map 프레임 기준 기본 **64.2°**, 빈 값이면 회전 안 함). 현재 yaw 와의 최단 차이를 계산해 Nav2 Spin 으로 회전하며, 현재 자세를 읽을 수 없으면 회전만 생략합니다. Nav2 `/spin` + 안전 게이트를 사용하고(CLOiD 는 직접 `/cmd_vel` Twist 미적용), 회전 실패 시 모션을 실행하지 않습니다(`demo_turn_failed`). 세 시연 경로(`cleanup_demo`, `tidy_home` 로컬 시연 도착 직후 실행, `tidy_home` LLM 결정 분기)가 같은 `cleanup/demo_pose.apply_before_demo` 진입점으로 동작·관측 문구가 동일합니다.
+- **Fixed**: 시연 모션만 요청하고 끝나 tofu 의 `joint_motion_controller` 가 active 로 남아 다른 프로그램이 joint 를 제어하지 못하던 문제를 수정했습니다. 모션 길이만큼 기다린 뒤(`cloid_demo_stop_after_sec`, 기본 8.0초) `MotionCmd STOP` 을 1회 발행해 vendor 가 hold 컨트롤러로 복귀하도록 하고, **STOP 이후에 시연 cue(`shoe pick`)를 전송**합니다. 두 시연 경로(`cleanup_demo`, `tidy_home` 로컬 시연) 공통이며, STOP 실패는 시연 결과를 바꾸지 않고 `demo_stop` 결과·`demo_stop` 관측 단계로만 남깁니다.
+- **Changed**: 동료·Maestro 시연 요청(`cleanup_demo`)도 장소 도착 후 사방 재관찰(`describe_surroundings` `capture_4way`)과 대상 재확인 게이트를 수행하지 않고, 검토된 시연 모션을 바로 요청합니다(신발·신발장은 90° 회전 후). 모션 목록·allowlist 검증, 안전 게이트, cue 전송은 그대로 유지합니다.
+- **Changed**: 시연 allowlist와 `cleanup_demo`·`execute_cloid_motion` 스킬을 가진 로컬 시연 개체는 **장소 도착 직후 사방 회전 관찰과 정리 대상 확인을 건너뛰고 검토된 시연 모션을 바로 요청**합니다(관측 단계 `demo_motion`, cue 1회). 모션 목록·allowlist 에 실행 가능한 모션이 없으면 실행하지 않습니다. 일반 정리 로봇은 기존 4방향 관찰과 `needs_clarification`/`no_target` 판정을 유지합니다.
+- **Added**: `skills/demo_signal/`(`protocol.py` 순수 설정·바이트 계약, `sender.py` 소켓 어댑터)를 추가했습니다. TCP 기본·UDP 선택, 개행은 `none`/`lf`/`crlf` 로만 붙이며 기본은 개행 없음입니다.
+- **Changed**: `cleanup_demo` 결과에 `demo_signal`(`status`/`reason`/`bytes`/`protocol`/`host`/`port`)을 추가하고, 관측 패널에 `demo_signal` 단계를 기록합니다. 전송 실패·타임아웃은 시연 결과(`motion_requested`)를 바꾸지 않으며 재시도하지 않습니다. payload 원문과 서버 응답은 로그·결과에 남기지 않습니다.
+- **Changed**: `cloid_config.yaml` 에 파라미터를 선언하고 주석 예시(`192.168.50.86:5005`, `shoe pick`, 개행 없음)를 추가했습니다. `docs/CLOiD_GUIDE.md`·`docs/SKILLS.md`·`docs/CLEANUP_EXPERIMENT_RUNBOOK.md` 에 설정·동작 계약과 도달성 점검 절차를 반영했습니다.
+- **검증**: `test_demo_signal_protocol.py` 34건, `test_demo_signal_sender.py` 6건(loopback TCP/UDP 실제 바이트), `test_cleanup_demo_signal.py` 5건, `test_tidy_home_demo_signal.py` 8건(즉시 실행 3건·게이팅 1건·cue 2건·4방향 유지 1건·상태 매핑 1건), `test_demo_signal_sender.py` 기본값 활성/명시적 비활성 2건, `test_cleanup_demo_pose.py` 20건(매칭·절대 방위/최단 회전 계산·pose 없음 생략·회전 실패 fail-closed·두 경로 연동), 기존 `test_cleanup_demo_skill.py`·`test_tidy_home_*`·`test_cloid_motion_skill.py`·bringup 113건 통과. 실기 cue 수신과 로봇 컨테이너 도달성은 미검증입니다.
+
+## 2026-11-18 — 지도 목표 진행률이 도착 후에도 갱신되지 않던 문제 수정
+
+- **Fixed**: 지도 목표 이동이 성공했는데도 대시보드 진행률이 `20%`에 멈추고, 새로고침 후에만 `100%`로 바뀌던 문제를 수정했습니다. 에이전트가 `reached`를 먼저 보고한 시점(진행률 없음)과 대시보드 워커가 결과를 확정하기 전 기록(`running`, `progress=20`)이 병합되어 `reached + 20%` 기록이 만들어지고, 프런트가 그 종료 기록을 retire 하면서 뒤에 온 확정 기록(`progress=100`)을 버렸습니다(폴링 3초 주기에서 재현 확률이 높음).
+- **Changed**: `agent_node/map_goal/tracker.py`는 `reached` 전이에서 진행률을 항상 `100`으로 고정합니다(증거에 부분 진행률이 적혀 있어도 동일).
+- **Changed**: `domain/map_goal_records.py`의 `merge_records`는 진행률을 단조 증가로 병합하고, 결과가 `reached`면 `100`으로 확정합니다(로컬/에이전트 도착 순서와 무관).
+- **Changed**: `web/assets/goal_picker.js`는 retire 를 "다른 요청의 재채택 차단"에만 쓰고, 표시 중인 같은 요청은 `updated_at` 최신성·신원(로봇/프레임/지도/좌표) 검사를 통과하면 계속 갱신합니다. `reached`는 진행률 값과 무관하게 100%로 표시합니다.
+- **검증**: `task verify` 통과(unit-test 3334 passed, 3 skipped, 177 deselected; ruff check·format 통과). 신규 회귀 테스트는 agent `test_map_goal_lease_safety.py` 2건, dashboard `test_map_goal_domain.py` 3건, JS 러너 `goal_picker.js` 1건(41 checks)이며 로봇 재배포 후 실기 재검증은 미실시입니다.
+
+## 2026-11-18 — ONNX Runtime 다운로드 404 대응, vendor 사본 보관
+
+- **Fixed**: `docker build` 4단계(ONNX Runtime C++ SDK)가 `wget exit 8`(HTTP 404)로 실패하던 문제를 수정했습니다. 업스트림 `microsoft/onnxruntime` 릴리스 자산이 사라져 v1.19.2·v1.23.2의 x64/aarch64 tarball이 모두 404였습니다(DNS·프록시 문제 아님, 같은 시점 다른 GitHub 릴리스 자산은 200).
+- **Added**: `vendor/onnxruntime-linux-x64-1.19.2.tgz`, `vendor/onnxruntime-linux-aarch64-1.19.2.tgz`를 저장소에 보관합니다. Dockerfile 4단계와 `scripts/setup_deps.sh`는 사본이 있으면 네트워크 없이 사용하고, 없을 때만 GitHub에서 받습니다.
+- **Changed**: `docs/BUILD_TROUBLESHOOTING.md`에 다운로드 실패 진단·복구 절차(기존 이미지에서 SDK 추출, vendor 배치)를 추가하고, `docs/DOCKER_GUIDE.md`의 arm64 빌드 소요 설명을 사본 사용 기준으로 수정했습니다.
+- **Fixed**: 7단계 rosdep 사전 COPY 목록에서 빠져 있던 `src/robo_claw_sim/package.xml`을 추가했습니다. 그동안 이 단계는 ONNX 단계 실패로 가려져 있었고, ONNX를 고치자 `robo_claw_bringup: Cannot locate rosdep definition for [robo_claw_sim]` 로 드러났습니다.
+- **검증**: `former0045`(aarch64)에서 `task docker-build-native` 통과(로그 `ERROR` 0건, 이미지 `robo-claw:9a29e8a`/`:latest` 2.47GB 생성). 4단계 로그는 `Using vendored ONNX Runtime 1.19.2 (aarch64)` 이고, `install/robo_claw_vision/lib/robo_claw_vision/object_detector_node`의 `ldd` 결과가 `/usr/local/onnxruntime-linux-aarch64-1.19.2/lib/libonnxruntime.so.1` 을 가리킵니다.
+
+## 2026-11-17 — 시뮬레이터 내비게이션 서버 토글, Nav2 병행 절차 문서화
+
+- **Added**: 런치 인자 `serve_navigation`(기본 true)을 추가해 시뮬레이터 내장 내비게이션 액션 서버를 끌 수 있게 했습니다. 실제 Nav2를 붙일 때 액션 서버 이름 충돌(`/navigate_to_pose` 중복)을 피하기 위한 것입니다.
+- **Added**: `docs/SIMULATION.md` §2.6 에 Nav2 병행 절차(내장 서버 off → nav2_bringup → 서버 1개 확인, `use_sim_time:=false`)를 정리했습니다.
+- **검증**: `uv run pytest src/robo_claw_bringup/tests` 통과. 실제 Nav2 기동은 이 환경에서 미검증입니다.
+
+## 2026-11-17 — MuJoCo 뷰어 기동 오류 수정, 시뮬 카메라 배선
+
+- **Fixed**: `--viewer` 실행 시 `AttributeError: module 'mujoco' has no attribute 'viewer'` 로 죽던 문제를 수정했습니다. `mujoco.viewer` 는 하위 모듈이라 명시적으로 import 해야 하며, 이제 안내 메시지도 import 실패와 DISPLAY 실패를 구분합니다. 별도 설치(pip/apt)는 필요 없습니다(`mujoco` 패키지에 포함, glfw 사용).
+- **Changed**: 런치에서 시뮬 카메라를 배선했습니다. `sim_publish_camera:=true` 면 시뮬레이터가 `camera_topic`(기본 `/sim/camera/image_raw`)으로 RGB를, `/sim/camera/depth/image_raw` 로 depth를 발행합니다. 내장 `object_detector_node` 가 구독하는 토픽과 일치합니다.
+- **검증**: `from mujoco import viewer` import 확인, `uv run pytest src/robo_claw_sim/tests src/robo_claw_bringup/tests` 207 passed, `go build` 통과. 뷰어 실제 창과 카메라 표시는 디스플레이 세션에서 확인이 필요합니다.
+
+## 2026-11-17 — rclaw·Taskfile 중복 정리
+
+- **Removed**: `task sim-test-mujoco` 를 제거하고 `task sim-test -- --backend mujoco [경로]` 로 통합했습니다. 두 태스크가 같은 `sim_runner` 호출에서 `--backend` 유무만 달랐습니다.
+- **Changed**: `task sim-check`/`sim-test` 설명을 현행 동작(백엔드 passthrough, Gazebo 불필요 점검)으로 수정했습니다.
+- **Changed**: `rclaw sim|launch --engine` 도움말에 "Gazebo 제거로 auto/stub 동일(하위 호환용)"임을 명시했습니다. 플래그는 기존 스크립트 호환을 위해 유지합니다.
+- **유지(의도적 중복)**: `sim_runner` 하네스(`task sim-test`)와 전체 스택(`rclaw sim`)은 대상이 다르고, `sim-check`/`sim-compare`/`sim-view` 태스크는 각각 단일 스크립트를 감싸는 얇은 래퍼라 중복이 아닙니다. `scripts/run_robo_claw_docker.sh` 와 `rclaw launch --docker` 는 CI 수동 실행용과 표준 경로로 역할이 달라 이번 범위에서 손대지 않았습니다.
+- **검증**: `task --list` 로 태스크 4종(sim-check/sim-test/sim-compare/sim-view) 확인, `task sim-test -- --backend mujoco <시나리오>` 실행 시 `passed: true`, `go build`/`go test ./...` 통과.
+
+## 2026-11-17 — 시뮬레이션 변경에 따른 기존 스크립트·런치 정합성 점검
+
+- **Fixed**: `docs/SIMULATION.md` 의 `check_sim_deps.sh --engine stub` 안내를 제거했습니다(스크립트가 더 이상 `--engine` 을 받지 않음). `task sim-check` 설명도 Gazebo 대신 `nav2_msgs`·`vision_msgs`·`tf2_ros`·`robo_claw_sim` 점검으로 수정했습니다.
+- **Changed**: `robo_claw_sim.launch.py` 상단 주석을 Gazebo 경로 제거 기준으로 정리하고, 런치 구조 테스트가 제거된 엔진명(`classic`)이 아니라 실제 거부 대상(`gz`)을 검증하도록 갱신했습니다.
+- **점검 결과**: `sim/run_sim.sh`·`sim/common_env.sh`·`sim/jazzy`·`sim/humble`·`sim_engine:=gz` 참조는 저장소 전체에 남아 있지 않습니다. `scripts/`(preflight·docker·contract)·`Taskfile`·`validation/`·`robo_claw_cli/README.md` 에도 변경이 필요한 참조가 없음을 확인했습니다.
+- **검증**: `uv run pytest src/robo_claw_bringup/tests` 113 passed, `ruff` 통과.
+
+## 2026-11-17 — rclaw 시뮬레이션 시각화 플래그
+
+- **Added**: `rclaw sim` 에 `--sim-backend kinematic|mujoco`, `--viz`, `--viewer` 플래그를 추가했습니다. 각각 `sim_backend`/`sim_viz`/`sim_viewer` 런치 인자로 전달되며, `--viewer` 는 `--sim-backend mujoco` 없이 쓰면 사용 오류로 중단합니다.
+- **Added**: `launcher.NormalizeSimBackend` 와 단위 테스트(정규화·미지원 값 거부).
+- **검증**: `go build`/`go vet`/`go test ./launcher ./cmd` 통과, `./rclaw sim --help` 에 세 플래그 노출, `./rclaw sim --viewer` 가 안내 오류로 중단됨을 확인했습니다. RViz 실제 화면은 디스플레이 세션에서 미검증입니다.
+
+## 2026-11-17 — 시뮬레이터 시각화(RViz 마커·MuJoCo 뷰어)
+
+- **Added**: `robo_claw_sim/viz.py`(순수 파이썬 마커 스펙)와 `sim_viz` 파라미터로 `/sim/world_markers`(`visualization_msgs/MarkerArray`)를 발행합니다. 로봇 footprint·장애물·객체를 RViz에서 바로 볼 수 있습니다.
+- **Added**: RViz 설정 `src/robo_claw_bringup/config/sim.rviz`(Map/LaserScan/TF/MarkerArray/Camera/Depth), `scripts/sim_view.sh`, `task sim-view`. 시뮬레이터를 백그라운드로 띄우고 RViz를 엽니다(kinematic/mujoco 공통).
+- **Added**: `viewer` 노드 파라미터 + `sim_viewer` 런치 인자로 MuJoCo 대화형 뷰어(`mujoco.viewer.launch_passive`)를 지원합니다. 매 물리 스텝마다 `sync()` 하며, DISPLAY가 없으면 안내와 함께 기동 시 오류를 냅니다.
+- **Added**: `docs/SIMULATION.md` §2.5 시각화 절(RViz·MuJoCo 뷰어·Foxglove 안내).
+- **Added**: `tests/test_viz.py`(마커 스펙).
+- **검증**: `uv run pytest src/robo_claw_sim/tests src/robo_claw_bringup/tests` 207 passed, `ruff` 통과. RViz/MuJoCo 뷰어 실화면 확인은 디스플레이가 있는 세션에서 미검증입니다.
+
+## 2026-11-17 — 검출 판정 종단 검증(Phase 3b 완료)
+
+- **Fixed**: `sim_runner` 가 검출 결과를 판정에 반영하지 못하던 문제를 수정했습니다. 노드 속성(`last_detected_objects`)을 읽는 방식이 타이밍에 따라 빈 값이 되어, 러너가 `/object_detector_node/detections` 를 직접 구독해 클래스 ID를 수집하도록 바꿨습니다. `detect_seed`·`detect_false_negative_rate` 등 발행 조건과 무관하게 동작합니다.
+- **Added**: 시나리오 `detect_basic.yaml`(정면 1.5m 이동 중 객체 검출 1건 기대). 목표가 시작 위치와 같으면 실행이 30ms 만에 끝나 tick 이 한 번도 돌지 않아 검출이 비는 것을 확인하고, 이동이 있는 목표로 바꿔 회귀 게이트에 넣었습니다.
+- **검증**: `ros2 run robo_claw_sim sim_runner src/robo_claw_sim/scenarios/detect_basic.yaml` → `passed: true`, `elapsed_sec: 3.344`, `detected_objects: ["cup"]`. 노드 단독 확인에서도 `navigate_basic.yaml` 로드 시 `cup`·`bottle` Detection2D가 발행됨을 확인했습니다.
+- **미착수**: 실제 ONNX 검출기(`robo_claw_vision`) 폐루프는 onnxruntime·YOLO 모델·C++ 노드 빌드와 GPU/CI skip 정책이 필요해 별도 작업으로 남깁니다.
+
+## 2026-11-17 — 검출 판정 계약 추가(Phase 3b 기반)
+
+- **Added**: 시나리오 `expect.detected_objects` 와 `RunResult.detected_objects`, `evaluate` 검출 실패 사유를 추가했습니다. 시뮬레이터가 마지막 tick 에 발행한 검출 클래스(`node.last_detected_objects`)를 판정에 반영합니다.
+- **Added**: 테스트 2건(검출 실패/성공 판정, metrics 노출).
+- **미해결**: 시뮬레이터의 정답 기반 검출 발행으로 기대 객체가 실제로 잡히도록 하는 카메라 FOV/가시성 튜닝이 남았습니다(객체를 3.2m 전방에 둔 시도에서 검출 0건). 실제 ONNX 검출기(`robo_claw_vision`) 폐루프는 onnxruntime·모델·C++ 노드 빌드가 필요해 미착수입니다.
+
+## 2026-11-17 — Gazebo 시뮬레이션 경로 제거
+
+- **Removed**: Gazebo 경로(`sim_engine:=gz`, turtlebot4/ros_gz)를 제거했습니다. 시뮬레이터는 Gazebo 없이 도는 `robo_claw_sim`(`sim_engine:=stub`)만 사용합니다. 런치의 Gazebo 분기와 `robot_model` 기반 TB4 include, `sim/jazzy` 런처·`sim/run_sim.sh`·`sim/common_env.sh`, `rclaw` 의 `gz` 엔진·Gazebo 전용 환경변수 주입(`applyGazeboSimEnv`), `rclaw kill` 의 `gz sim` 회수를 삭제했습니다.
+- **Changed**: `sim_engine` 기본값을 `stub` 으로 바꾸고, `gz`/`classic`/`gazebo` 를 주면 안내 메시지와 함께 거부합니다. `--engine` 도움말은 `auto | stub` 로 줄었습니다.
+- **Changed**: `scripts/check_sim_deps.sh` 는 Gazebo 패키지 대신 `nav2_msgs`·`vision_msgs`·`tf2_ros`·`robo_claw_sim` 존재만 점검합니다.
+- **Changed**: README·`docs/SIMULATION.md`에서 Gazebo/T2 서술과 Gazebo 트러블슈팅(§7)을 삭제하고, Gazebo 제거 사실과 stub 단일 엔진 기준으로 정리했습니다.
+- **검증**: `uv run pytest src/robo_claw_bringup/tests src/robo_claw_sim/tests` 203 passed, `robo_claw_cli` `go vet`/`go test ./...` 통과. Gazebo 실기동 검증은 대상 자체가 제거되어 수행하지 않았습니다.
+
+## 2026-11-17 — MuJoCo 헤드 카메라 RGB-D 렌더(Phase 3)
+
+- **Added**: 장면에 로봇 헤드 카메라(`head_cam`)를 추가하고, `MujocoBackend.render_camera()`로 RGB(uint8 HxWx3)와 depth(float32 HxW)를 오프스크린 렌더합니다. `MUJOCO_GL=egl`(GPU) 또는 `osmesa`(CPU)가 필요하며, 렌더러 생성 실패 시 안내 메시지와 함께 예외를 올립니다.
+- **Added**: 시뮬레이터 노드 파라미터 `publish_camera`, `camera_topic`, `camera_depth_topic`, `camera_publish_every_n_ticks`. 렌더 실패 시 한 번 경고하고 카메라 발행만 끄며 시뮬레이션은 계속합니다. kinematic 백엔드에서 켜면 경고 후 무시합니다.
+- **Added**: `tests/test_mujoco_camera.py` 4건(형상/타입, 장면 기하·깊이 유효성, 렌더러 재사용, kinematic 미지원). GL 백엔드가 없는 환경은 skip 합니다.
+- **검증**: `MUJOCO_GL=egl` 로 노드를 띄워 `/camera/color/image_raw` 640x480, `/camera/depth/image_raw` 인코딩 `32FC1` 수신을 확인했습니다. `uv run pytest src/robo_claw_sim/tests` 90 passed. ONNX 검출기 폐루프 시나리오(검출 정확도 비교)는 다음 단계입니다.
+
+## 2026-11-17 — 조작 액션 서버와 시나리오 파지 판정(Phase 2b)
+
+- **Added**: `nodes/manipulation_servers.py` — `control_msgs/FollowJointTrajectory` 액션 서버. 궤적을 시뮬레이션 시간으로 샘플링해 백엔드 관절 목표로 넘기고, 종료 후 goal tolerance 를 검사해 성공/실패를 반환합니다. 조작 중 파지 성공 물체를 수집합니다. 노드 파라미터 `serve_manipulation`, `manipulation_action_name`(기본 `/sim_arm_controller/follow_joint_trajectory`), `manipulation_timeout_sec` 로 켭니다.
+- **Added**: 시나리오 스키마에 `manipulation.points`(관절 목표 시퀀스)와 `expect.grasped_objects` 를 추가했습니다. `sim_runner` 가 궤적 goal 을 보내고 실행 후 노드의 파지 결과를 판정에 반영합니다. 조작 시나리오는 `serve_manipulation` 을 자동으로 켭니다.
+- **Added**: 시나리오 `grasp_basic.yaml`(접근→폐합→들어올리기, `grasped_objects: [cup_1]`). `task sim-compare` 는 조작 시나리오를 기본 비교에서 제외합니다(kinematic 미지원).
+- **Added**: 테스트 4건(조작 궤적 파싱, 파지 실패/성공 판정, points 정렬 검증).
+- **검증**: `ros2 run robo_claw_sim sim_runner --backend mujoco .../grasp_basic.yaml` → `passed: true`, `grasped_objects: ["cup_1"]`, 충돌 0. `uv run pytest src/robo_claw_sim/tests` 86 passed. 실기 파지와의 상관 및 실제 조작 스택(스킬) 연동은 미검증입니다.
+
+## 2026-11-17 — MuJoCo 백엔드 조작·파지 판정 기반(Phase 2a)
+
+- **Added**: `backends/manipulation.py`에 3축 직교 슬라이더 팔(`arm_x`/`arm_y`/`arm_z`)과 평행 조 그리퍼(`gripper_joint`) 모델, `GraspState`, MJCF 조각 생성을 추가했습니다. 시나리오의 `objects`가 free body로 장면에 들어가 실제 접촉 대상이 됩니다.
+- **Added**: `MujocoBackend`에 `set_joint_targets`/`joint_positions`/`grasp_state`/`object_pose`를 추가했습니다. 파지는 양쪽 조 접촉 + 조 간격 ≤ 물체 지름일 때 성립하고, 성립 후에는 조가 열릴 때까지 유지(히스테리시스)하며 물체를 말단에 붙여 운반하는 부착 근사(kinematic attach)를 씁니다.
+- **Changed**: 관절 목표는 즉시 대입하지 않고 스텝당 0.02m씩 이동(위치 서보 근사)하도록 해 접촉이 순간적으로 소멸하지 않게 했습니다. 평면 주행 모델의 베이스 높이도 고정해 조작 기준 높이가 중력으로 흘러내리지 않게 했습니다.
+- **Changed**: `kinematic` 백엔드에 조작 설정을 넘기면 지원하지 않는다는 오류로 중단합니다(조용히 무시하지 않음).
+- **Added**: `tests/test_mujoco_manipulation.py` 8건(장면 구성, 초기 자세, 한계 포화, 파지 성공/실패 3종, 운반, 해제).
+- **검증**: `uv run pytest src/robo_claw_sim/tests` 81 passed(조작 8건 포함). 조작 대상 관절·부착 근사는 백엔드 단위 테스트로만 검증했고, 실기 파지와의 상관 및 `FollowJointTrajectory` 액션 서버 연동은 미검증입니다.
+
+## 2026-11-17 — 시뮬레이터 백엔드 판정 일치 검증(Phase 1)
+
+- **Added**: 시나리오 5개(`navigate_three_goals`, `navigate_corridor`, `navigate_obstacle_field`, `navigate_small_room`, `navigate_scan_drop`)를 추가해 저장소 시나리오를 7개로 늘렸습니다. 목표 3개 연속 수행, 좁은 복도, 장애물 필드, 좁은 방 근접 주행, `/scan` 발행 중단 주입을 각각 다룹니다.
+- **Changed**: `scripts/compare_sim_backends.sh`가 실행별 제한 시간(`RC_SIM_RUN_TIMEOUT`, 기본 240초)과 판정/도달 goal/주행거리 차이 요약을 출력하도록 확장했습니다. 판정 불일치·실행 오류가 있으면 exit 1입니다.
+- **Fixed**: 시나리오가 목표에 도달하지 못해 하네스가 끝날 때 정리가 `navigate_timeout_sec`(기본 300초)까지 매달려 `task sim-test`/`sim-compare`가 멈추던 문제를 수정합니다. 러너가 노드 기동 시 `navigate_timeout_sec`를 시나리오 예산으로 넘겨, 액션 서버의 대기가 시나리오 시간을 넘지 않게 했습니다.
+- **Added**: `tests/test_scenario.py`에 커밋된 시나리오 전체의 스키마·목표 도달 가능성(점유 위치 아님) 검사를 추가했습니다.
+- **검증**: `task sim-compare` 결과 7개 시나리오 모두 두 백엔드에서 같은 판정(불일치 0건), 최대 주행거리 차이 0.5%, 평균 0.3%, 전체 약 5분. `uv run pytest src/robo_claw_sim/tests` 73 passed. 시나리오 배치 조정 전에는 `navigate_three_goals`가 kinematic에서 목표 3을 스치는 경로 때문에 실패하고 MuJoCo는 접촉 미끄러짐으로 통과해 판정이 갈렸으며(16.9% 거리 차), 목표/장애물 배치를 조정해 두 백엔드가 같은 결론을 내도록 했습니다.
+
+## 2026-11-17 — 전용 시뮬레이터에 MuJoCo 백엔드 추가(Phase 0)
+
+- **Added**: `robo_claw_sim` 에 교체 가능한 백엔드 계층(`backends/`)을 두고, MuJoCo 물리 백엔드를 추가합니다. 시나리오 YAML·판정·ROS 인터페이스는 두 백엔드가 공유하므로 같은 시나리오를 양쪽에서 돌려 비교할 수 있습니다. 기본값은 기존과 동일한 `kinematic`(외부 의존성 없음)이고 `mujoco` 는 선택입니다.
+- **Added**: MuJoCo 세계는 시나리오에서 매 실행 MJCF 로 생성합니다(`backends/scene.py`). 별도 자산을 저장소에 두지 않아, 로봇/장애물 배치가 시나리오 파일 하나로 유지됩니다. 로봇은 free joint + 원기둥 베이스로 모델링하고 `cmd_vel` 을 물리 스텝마다 자유 관절 속도로 주입합니다(바퀴 마찰·서스펜션 튜닝 없이 재현성 유지). 접촉은 벽·장애물로 한정하고, 충돌 시 운동학 백엔드와 같은 규칙(카운트 후 남은 이동 폐기)을 씁니다. LaserScan 은 `mj_ray` 로 합성하며 로봇 body 는 광선에서 제외합니다.
+- **Added**: `sim_runner --backend kinematic|mujoco`, launch 인자 `sim_backend`(기본 `kinematic`), `task sim-test -- --backend mujoco`, `task sim-compare`, `scripts/compare_sim_backends.sh`. `mujoco` 미설치 시 조용히 대체하지 않고 설치 명령과 함께 실패합니다.
+- **Added**: 시나리오 `navigate_two_rooms.yaml`(벽+문 구조, 두 goal).
+- **Added**: `mujoco >=3.2,<4` 를 optional extra `sim-mujoco` 로 선언하고 pytest 마커 `mujoco` 를 등록했습니다. 테스트 20건(장면 생성 6, 백엔드 계약 7, MuJoCo 백엔드 7)을 추가했습니다.
+- **검증**: `task sim-compare` 로 두 백엔드 판정을 비교했습니다. `navigate_basic` kinematic 4.482m / mujoco 4.457m(11.8s / 13.4s), `navigate_two_rooms` 6.661m / 6.661m(15.4s / 17.3s)로 모두 통과했고 goal 은 2/2, 충돌 0으로 같았습니다. `uv run pytest src/robo_claw_sim/tests` 66 passed. Gazebo/Humble 경로는 변경하지 않았습니다.
+
+## 2026-11-17 — 보조 스크립트 및 테스트 preflight 정리
+
+- **Removed**: 저장소 내 호출·문서·테스트 참조가 없고, 현재 초기화 도구 외에는 `memory.semantic.json` 사용처가 없는 레거시 `scripts/compact_semantic_memory.py`를 제거합니다.
+- **Fixed**: 테스트 preflight가 `task proto`의 9개 생성물(pb2, gRPC stub, pyi)을 모두 검사하도록 확장합니다. 로봇 초기화 스크립트의 직접 실행 권한과 `validation/reset_memory.sh`로 남아 있던 경로도 현행 `scripts/` 구조에 맞춥니다.
+- **Moved**: 모델 다운로드와 proto 생성 스크립트를 `scripts/`로 옮기고 Taskfile·Dockerfile·문서·비전 노드 안내의 호출 경로를 갱신합니다. 모델 기본 저장 위치는 저장소 루트 `models/`로 유지합니다.
+- **검증**: `task verify` 통과(단위 테스트 3,330건, 178건 제외). Preflight 회귀 테스트 10건, `task preflight`, `task --force proto`, 변경 셸 스크립트 `bash -n`, Ruff, `git diff --check`도 통과했습니다.
+
+## 2026-11-17 — Humble(Gazebo Classic) 시뮬레이션 지원 제거
+
+- **Removed**: `sim/humble/`(env·run_simulation)을 삭제하고, 시뮬레이션은 ROS 2 Jazzy(Gazebo Harmonic)와 Gazebo 불필요한 `stub` 엔진만 남깁니다. 두 Gazebo 스택(`gazebo_ros` Classic ↔ `ros_gz_sim` Harmonic)을 동시에 유지하려면 런치 분기·환경변수·의존성 점검이 배포판별로 갈라져야 하고, humble 쪽에서 런치가 조용히 잘못된 분기로 진행되는 문제가 반복되었습니다.
+- **Changed**: `robo_claw_sim.launch.py` 의 `sim_engine` 기본값을 `classic` → `gz` 로 바꾸고 Gazebo Classic 분기를 제거합니다. 허용 엔진은 `gz`·`stub` 이며, 그 외 값은 `RuntimeError` 로 중단합니다. Gazebo 경로에서 `ROS_DISTRO` 가 jazzy 가 아니면 `ros_gz_sim` 부재로 늦게 실패하지 않고 시작 전에 오류로 멈춥니다.
+- **Changed**: CLI(`rclaw sim`/`rclaw launch --sim`)에서 `--engine classic`/`gazebo` 를 안내 메시지와 함께 거부하고, `launcher.ValidateSimDistro` 로 jazzy 여부를 먼저 검증합니다. 배포판별 엔진 분기(`SimEngineForDistro`)와 humble 전용 환경변수 주입(`applyHumbleSimEnv`)은 삭제했습니다. Docker 모드 시뮬레이션은 이미지에 Gazebo가 없으므로 `--engine stub` 만 허용합니다.
+- **Changed**: `sim/run_sim.sh`·`sim/common_env.sh`·`scripts/check_sim_deps.sh` 는 jazzy 외 배포판에서 안내 메시지와 함께 종료하고, 의존성 점검 엔진 목록에서 `classic` 을 제거합니다.
+- **Fixed**: `rclaw kill` 의 시뮬레이터 회수 패턴에서 Gazebo Classic 전용 실행 파일(`gzserver`, `gzclient`, `spawn_entity.py`)을 없앱니다. `gz sim` 회수 동작은 그대로입니다.
+- **검증**: `task verify`(preflight → lint → contract-check → unit-test) 통과, 마지막 테스트 실행은 `3295 passed, 178 deselected` 입니다. `robo_claw_cli` 의 `go build`/`go vet`/`go test ./...` 도 통과했습니다. 동작 확인: `./rclaw sim --engine classic|gazebo` 는 안내 메시지와 함께 거부되고, `ros2 launch robo_claw_bringup robo_claw_sim.launch.py --show-args` 의 `sim_engine` 기본값이 `gz` 이며, `ROS_DISTRO=humble` 로 `sim/run_sim.sh`·`sim/common_env.sh`·`scripts/check_sim_deps.sh` 를 실행하면 각각 오류로 중단합니다. Gazebo GUI 실기동과 humble 호스트 실행은 해당 환경이 없어 미검증입니다.
+
+## 2026-11-17 — 문서 현행화 및 일회성 이슈 기록 통합
+
+- **Changed**: API·Docker·로봇 설정·System 1·RAG·시뮬레이션·매니퓰레이션·대시보드·메신저 문서를 현재 구현과 설정 contract에 맞춥니다. 기술 문서의 기준 커밋을 갱신하고 작업 보고 성격의 문구를 제거합니다.
+- **Changed**: Former Nav2·DDS 진단의 재사용 가능한 절차는 `former/FORMER_GUIDE.md`에, CLOiD EtherCAT 상태 점검은 `docs/CLOiD_GUIDE.md`에 통합합니다.
+- **Removed**: Nav2 장애 조사 노트, 미적용 DDS 도메인 메모, 특정 장비 실측 라이선스 보고서를 삭제합니다. 실기 문 통과 검증이 완료된 것으로 간주하지 않습니다.
+- **검증**: Markdown 상대 링크 검사에서 깨진 링크가 없고, `python3 scripts/validate_skill_catalog.py`에서 소스·문서 스킬 106개가 일치합니다. `python3 former/scripts/check_nav_params.py`는 PASS(2/2), `git diff --check`는 오류 없이 완료했습니다.
+
+## 2026-11-17 — Gazebo 시뮬레이션 기동 실패 네 건(DDS 참여자 고갈·sim 시간 하트비트·고아 gz 서버·DDS 도메인 공유) 수정
+
+- **Fixed**: `rclaw sim`(jazzy → `sim_engine:=gz`)으로 TurtleBot4 Gazebo를 띄우면 노드 대부분이 `Failed to find a free participant index for domain 0` / `rmw_create_node: failed to create domain` 로 `-6` abort 하던 문제를 수정합니다. CycloneDDS의 참여자 자동 인덱스 범위(실측 32개)를 TB4 Gazebo 기동 노드 수(50개 이상)가 넘기 때문입니다. `launcher.CycloneDdsUri`(`dds.go`)를 추가해 `Discovery/MaxAutoParticipantIndex=200` 을 항상 포함하도록 하고, `rclaw run/sim`·humble 시뮬 env·`Dockerfile`·`sim/humble/env.sh` 가 같은 값을 쓰게 통일했습니다. 같은 해결책이 `sim/jazzy/cyclonedds_config.xml` 에만 있고 `sim/jazzy/env.sh` 에서 주석 처리되어 실제로는 적용되지 않던 상태였습니다.
+- **Fixed**: 위 오류의 파생으로 `clock_bridge` 가 죽어 `controller_manager: No clock received` 가 반복되고 `use_sim_time` 노드가 정지하던 연쇄 실패가 함께 사라집니다.
+- **Fixed**: gz 시뮬레이션에서 에이전트가 약 80초 뒤 `Agent heartbeat missing for 30.0s after recovery attempt; terminating` 으로 스스로 종료하던 문제를 수정합니다. 상태 하트비트는 ROS 타이머(1Hz, sim 시간)로 나가는데 워치독은 벽시계로 30초를 재서, Gazebo 실시간 배율이 낮은 초기화 구간에서 정상 동작을 무음으로 오판했습니다. `clock_for_node` 가 `use_sim_time` 일 때 노드 시계를 쓰도록 하고 `main()` 이 이를 주입합니다. 실기기는 두 시계가 같아 동작이 바뀌지 않습니다.
+- **Fixed**: 이전 실행이 남긴 `gz sim server` 가 회수되지 않아 다음 실행이 `Requesting list of world names` 만 반복하며 멈추던 문제를 수정합니다. `gz sim` 은 GUI/server 를 각각 **새 프로세스 그룹**으로 띄우므로 런치 프로세스 그룹을 정리해도 살아남고 부모가 systemd 로 바뀝니다. 두 개의 gz 서버가 같은 파티션에 뜨면 `ros_gz_sim create` 가 월드 목록을 받지 못해 로봇 스폰·컨트롤러 기동·토픽이 전부 멈춥니다. `KillSimRuntimeProcs` 를 추가해 `rclaw sim` 실행 전후와 `rclaw kill` 에서 `gz sim`·`gzserver`·`gzclient`·`spawn_entity.py` 를 회수하도록 했습니다. `gz` 는 프로세스 타이틀을 `"gz sim server"` 처럼 한 덩어리로 바꿔치기하므로(argv[0] 에 공백 포함) argv[0] 을 공백으로 다시 나눠 비교합니다.
+- **Fixed**: 시뮬레이션이 실기기와 같은 DDS 도메인(기본 0)을 쓰면서 사무실 LAN 참여자와 섞여 `ddsi_udp_conn_write to udp/10.177.17.218:7497 failed with retcode -58` 가 고속 카메라 토픽에서 폭주하던 문제를 수정합니다. 실패 포트가 `7400 + 250*domain + 2*index + 1` 규칙의 참여자 인덱스 48 이었고, 인터페이스 바인딩이 다른 참여자가 같은 인덱스를 잡아 한쪽 locator 가 도달 불가한 상태였습니다. `rclaw` 가 시뮬레이션을 전용 도메인(기본 42, `RC_SIM_DOMAIN_ID`)으로 격리하고, `ROS_DOMAIN_ID`·`CYCLONEDDS_URI` 를 사용자가 지정하면 그대로 존중합니다. 실기기 도메인과 분리되므로 시뮬레이션 에이전트가 실로봇의 액션/토픽을 발견하는 위험도 함께 제거됩니다. loopback 전용 바인딩도 시험했으나 외부 `ros2` CLI/대시보드 어댑터가 시뮬레이션 그래프를 보지 못하고 실패 로그가 7096건으로 늘어 채택하지 않았습니다(간섭 방지는 도메인 격리로 처리).
+- **Added**: `docs/SIMULATION.md` §7 트러블슈팅(Gazebo 경로에서 관측된 실패 2종과 무해한 경고 3종)을 추가합니다.
+- **검증**: 재현 4건(같은 도메인 16/32/48개 프로세스로 참여자 한도 확인 → 기본 설정 32개 성공, 상한 200 지정 시 48개 전부 성공). Go 테스트 2개(URI에 상한·watermark 포함/미포함)와 하트비트 테스트 4개(시계 선택 3, sim 시간 하트비트 오탐 방지 1) 추가, `go test ./...`·`go vet`·해당 pytest 통과. `./rclaw sim --engine gz` 를 150초 실행한 재시험에서 participant 오류 0, 사망 프로세스 0, heartbeat 종료 0, `agent_node`·`channel_node`·`discovery_node`·`object_detector_node` 유지와 `/clock` 수신을 확인했습니다. 고아 gz 서버 재현 상태에서 `rclaw kill` 이 `gz sim server` 2개를 회수하고 잔여 0건이 됨을 확인했고, 이어진 `./rclaw sim` 실행에서 스폰 성공 2건(로봇·도크), 월드 목록 재시도 2회(정상 1회씩), 노드 유지, 종료 후 잔여 프로세스 0건을 확인했습니다. Go 테스트 8개를 추가했습니다(시뮬레이터 argv 패턴 15케이스·title 형식 포함, 자기/조상 제외, 프로세스 정리 대상 선택, 시뮬레이션 도메인 해석·env 주입, DDS URI 참여자 상한). 도메인 격리 후 `./rclaw sim` 을 150초 실행한 재시험에서 DDS 쓰기 실패 0건(60초 관찰), 외부 도메인 42 셸에서 노드 6개 조회, 스폰 성공 2건, 참여자/heartbeat/사망 오류 0건, 종료 후 잔여 프로세스 0건을 확인했습니다. 남은 ERROR는 TB4 설정상 무해한 2건(제어 주기 경고, 기동 초기 서비스 미준비)뿐입니다.
+
+## 2026-11-17 — 프로세스 정리 로직이 도구·셸을 죽이던 문제와 런치 고아 노드 수정
+
+- **Fixed**: `rclaw run`/`rclaw sim`/`rclaw kill` 의 정리 로직이 RoboClaw 와 무관한 프로세스를 종료하던 문제를 수정합니다. 이전에는 `pkill -9 -f <노드명>` 으로 전체 명령줄 문자열을 매칭해 해당 문자열을 인자로 가진 셸·래퍼까지 죽였고, `lsof -t -i:<포트>` 로 찾은 점유 프로세스를 무조건 `kill -9` 했습니다. 후자는 50052 를 사용하는 pi-bot-connect(코딩 에이전트)를 즉시 종료시켜, 에이전트가 스스로 실행한 `rclaw sim` 이 자기 자신을 SIGKILL 로 죽이는 경로였습니다(SIGKILL 은 잡을 수 없어 크래시 로그·메시지 없이 세션이 tool call 도중 끊김).
+- **Changed**: 정리 대상 판별을 명령줄 부분 문자열이 아니라 실행 파일/인자 basename 비교로 바꿉니다(`kill_targets.go`). 노드 실행 파일 이름과 RoboClaw launch 파일만 대상으로 삼고, 셸·`pi`·`rclaw`·`ollama` 등 래퍼는 `neverKillExecutables` 로 제외하며, 자기 자신과 조상 프로세스는 항상 보호합니다. 포트 점유 프로세스는 RoboClaw 프로세스로 판별될 때만 종료하고, 아니면 경고만 남기고 그대로 둡니다. `rclaw kill` 대상에 `sim_node` 를 추가했습니다.
+- **Fixed**: 런치가 노드를 일부 기동한 뒤 예외로 종료하면 이미 시작된 노드가 고아 프로세스로 남던 문제를 수정합니다. `runLaunchProcess`(`launch_process.go`)가 런치를 별도 세션/프로세스 그룹에서 실행하고, 정상·비정상 종료 모두 SIGTERM → SIGKILL 로 그룹 전체를 회수합니다(`SIGINT`/`SIGTERM` 은 그룹으로 전달). 고아는 부모가 init 으로 바뀌어 PPid 추적으로 찾을 수 없으므로 그룹 단위 정리가 필요합니다.
+- **검증**: Go 단위 테스트 10개를 추가했습니다(노드/런치 파일 매칭 11개 케이스, 셸·에이전트 제외, self/조상 보호, 포트 점유자 필터, 런치 실패·성공 후 그룹 정리, 세션 분리, SIGTERM 무시 프로세스의 SIGKILL 승격). `task test-cli`(`go test ./...`)·`go vet ./...` 통과. 실제 `rclaw sim --engine stub` 재실행에서 50052 점유 pi(PID 333679)를 건너뛰고 계속 동작함을 확인했고, 런치 실패 후 고아 `sim_node` 0건을 확인했습니다. Gazebo 경로는 이 호스트에 미설치라 미검증입니다.
+- **Fixed**: `sim_engine:=stub` 이 동작하지 않던 런치 구조 결함 2건을 수정합니다. `robo_claw_sim.launch.py` 의 엔진 분기가 `sim_engine == "gz"` … `else`(classic) 였기 때문에 stub 에서도 `turtlebot3_gazebo`/`gazebo_ros` 를 찾다가 `package 'turtlebot3_gazebo' not found` 로 런치 전체가 종료되었습니다. 분기를 `elif sim_engine == "classic"` 으로 명시하고, 같은 파일이 `robo_claw.launch.py` include 에 넘기면서 선언하지 않던 `robot_description_file` 인자를 추가합니다(`launch configuration 'robot_description_file' does not exist` 로 죽던 지점).
+- **Fixed**: stub 엔진에서 하위 스택에 `use_sim_time:=true` 가 전달되어 모든 노드의 ROS 타이머가 멈추고, 30초 뒤 heartbeat watchdog 이 에이전트 노드를 종료하던 문제를 수정합니다. `sim_engine:=stub` 의 `sim_node` 는 실시간(20Hz)으로 동작하고 `/clock` 을 발행하지 않으므로 하위 스택에는 `use_sim_time:=false` 를 넘깁니다.
+- **Added**: 런치 구조 계약 테스트 4개(`test_sim_launch_structure.py`). 엔진 분기의 bare `else` 가 Gazebo Classic 자산을 요구하지 않는지(AST), `sim_engine:=stub` 으로 `launch_setup` 을 평가해도 Gazebo 런치가 섞이지 않는지, include 에 넘기는 `LaunchConfiguration` 이 부모 런치 파일에서 선언되는지(부모 컨텍스트에서 평가되므로), stub 이 `use_sim_time:=false` 를 전달하는지 검증합니다. `pytest src/robo_claw_bringup/tests` 107 passed. `rclaw sim --engine stub` 재 실행에서 `sim_node`·`agent_node`·`discovery_node`·`channel_node`·`object_detector_node` 5개 노드가 50초간 유지되고(heartbeat 종료 0, 노드 사망 0), 종료 후 고아 노드 0건을 확인했습니다. Gazebo(classic/gz) 경로는 이 호스트에 미설치라 미검증입니다.
+- **Changed**: 시뮬레이션 엔진을 CLI 에서 직접 고를 수 있게 합니다. `rclaw sim`/`rclaw launch --sim` 에 `--engine auto|stub|gz|classic` 과 `--scenario <yaml>` 을 추가하고, 값 정규화·검증(`NormalizeSimEngine`)과 배포판 기본값 해석(`ResolveSimEngine`)을 `BuildSimArgs` 와 공유합니다. `--engine`/`--scenario` 를 `--sim` 없이 주면 설정 동기화 전에 사용 오류로 중단합니다. `--engine stub` 은 Gazebo 전용 환경변수(`GZ_SIM_RESOURCE_PATH`, 소프트웨어 렌더링)를 주입하지 않습니다.
+- **Fixed**: `rclaw sim` 이 존재하지 않는 `install/.../share/robo_claw_bringup/models` 를 `GZ_SIM_RESOURCE_PATH` 로 넣던 문제를 수정합니다(사용자가 지정한 값만 전달). `rclaw launch --sim` 의 jazzy 분기도 같은 문제와 `~/.gz/sim/` 무단 삭제를 갖고 있어 `RC_SIM_RESET_GZ_CACHE=1` 옵트인으로 맞췄습니다.
+- **검증**: Go 테스트 8개(엔진 정규화 8케이스, 명시값·auto·오탁값 해석, stub 인자 생성, 시나리오 미지정 시 미전달). `go test ./...`·`go vet ./...`·`task test-cli` 통과. `./rclaw sim --engine stub --scenario src/robo_claw_sim/scenarios/navigate_basic.yaml` 실행에서 `robo_claw_sim_node`·`agent_node`·`channel_node`·`discovery_node` 기동과 `/navigate_to_pose`·`/spin`·`/follow_waypoints` 노출, SIGINT 후 남은 노드 0건을 확인했습니다. `rclaw launch ... --sim --engine stub` 실기동은 설정 서버(10.159.172.74) 접근 불가와 로컬 캐시 부재로 미검증(인자 생성은 단위 테스트로 검증)입니다.
+
+## 2026-11-16 — Gazebo 없는 전용 시뮬레이터 도입과 시뮬레이션 구조 결함 수정
+
+- **Added**: `robo_claw_sim` 패키지로 RoboClaw 전용 시뮬레이터를 추가합니다. 세계 모델·LaserScan/지도/검출 합성·시나리오 판정은 ROS 비의존 순수 파이썬으로, ROS 계층(노드·액션 서버)은 `nodes/` 아래로 분리합니다. `robo_claw_core`가 `ros2_control`을 쓰지 않고 `cmd_vel` 발행 + `/joint_states` 구독만 하므로 물리 엔진 없이 폐루프 검증이 가능합니다. `/odom`, `/scan`, `/imu`, `/map`(TRANSIENT_LOCAL), `/battery_state`, `/joint_states`, `/amcl_pose`, `/detections` 발행과 `/navigate_to_pose`·`/spin`·`/follow_waypoints` 액션 서버를 제공하며, `map`→`odom`→`base_link` TF로 위치추정을 대체합니다.
+- **Added**: 시나리오 YAML 스키마(`world`/`objects`/`goals`/`expect`/`injections`)와 판정 모듈(`scenario.evaluate`). 객체의 `class_id`가 검출 정답으로 쓰이고, `scan_drop`·`imu_drop`·`battery_drain`·`nav_reject`·`nav_abort` 실패 주입을 지원합니다. `task sim-test`가 `navigate_basic` 시나리오를 실행합니다.
+- **Added**: `sim_engine:=stub` 런치 분기. Gazebo 없이 `robo_claw_sim` 노드만으로 전체 스택을 기동하며, `run_core:=true`로 `robo_claw_core`까지 포함할 수 있습니다. `robo_claw_bringup`이 `robo_claw_sim`을 `exec_depend`로 선언합니다.
+- **Fixed**: jazzy에서 `--nav2`/`--slam`이 무동작이던 문제를 수정합니다. `turtlebot4_gz.launch.py`가 선언한 인자는 `namespace`/`rviz`/`world`/`model`/pose 뿐이어서 `nav2`·`slam`·`localization`·`map`·`params_file`이 launch 단계에서 조용히 무시되었습니다. `turtlebot4_navigation`의 `localization`/`slam`/`nav2` 런치를 직접 include하도록 바꾸고, `nav2_params_gz.yaml`의 `robot_model_type`을 jazzy 플러그인 이름(`nav2_amcl::DifferentialMotionModel`)으로 고칩니다.
+- **Fixed**: `rclaw sim`이 `sim_engine`을 전달하지 않아 launch 기본값(`classic`)이 적용되고, gazebo_ros가 없는 jazzy 호스트에서 즉사하던 문제를 수정합니다. `DetectRosDistro`/`SimEngineForDistro` 헬퍼와 `BuildSimArgs`가 같은 규칙을 사용하며, 사용자가 `sim_engine:=`을 직접 주면 덮어쓰지 않습니다.
+- **Fixed**: 진입점별 ROS 배포판 감지 순서가 반대이던 문제(`sim/run_sim.sh`는 jazzy 우선, `run_in_ros_env.sh`는 humble 우선)를 humble 우선으로 통일합니다. `sim/jazzy/env.sh`의 존재하지 않는 `GZ_SIM_RESOURCE_PATH`(install 경로에 models 디렉터리가 없음)와 선행 `:` 로 CWD가 리소스 경로에 섞이던 문제도 제거합니다. 매 실행 `~/.gz/sim/`을 삭제하던 동작은 `RC_SIM_RESET_GZ_CACHE=1` 옵트인으로 바꿉니다.
+- **Added**: `scripts/check_sim_deps.sh`(+`task sim-check`). Gazebo 패키지 이름이 배포판마다 달라(`gazebo_ros` vs `ros_gz_sim`) `package.xml`에 한쪽만 선언하면 다른 배포판에서 rosdep 해석이 실패하므로, 현재 배포판 기준 누락 패키지와 설치 명령을 출력합니다.
+- **검증**: 신규 테스트 41개(세계 모델·제어기·센서 합성·시나리오 판정·ROS 폐루프)와 런치 구조 계약 테스트 7개. `task sim-test` 통과(목표 2개 도달, 충돌 0, 11.8초). Gazebo/humble 경로는 이 호스트에 미설치라 미검증입니다.
+
+## 2026-11-16 — JS 테스트 침묵 skip 제거와 이미지 도구 정책 명시
+
+- **Fixed**: 대시보드 표시 로직 테스트가 `node` 부재 시 조용히 skip 되던 문제를 보완합니다. 런타임 Docker 이미지에는 node 가 없어 34개 JS 테스트가 skip 되는데, 출력만 보면 "통과" 로 읽힙니다. 공용 가드(`tests/_js_node.py`)를 추가해 `RC_REQUIRE_JS_TESTS` 가 켜져 있으면 skip 대신 실패하도록 했고, `task unit-test`·`task verify` 가 이 값을 켜고 실행합니다.
+- **Changed**: 런타임 이미지는 실행 전용으로 유지합니다(node·`task`·`uv`·`ruff` 미포함). 검증 게이트는 호스트/CI 에서 `task verify` 로 실행합니다. `docs/DOCKER_GUIDE.md` 에 이미지에 없는 도구와 영향, `AGENTS.md` §5 와 `validation/README.md` 에 node 요구사항을 명시합니다.
+- **검증**: 가드 테스트 7개(skip/fail 분기, 값 파싱), node 를 PATH 에서 제거한 상태에서 `RC_REQUIRE_JS_TESTS=1` 이면 10개 실패·미설정이면 15개 skip 임을 확인. `task verify` 3245 passed.
+
+## 2026-11-16 — 동료 메시지 출처 인증과 pose 자세 검증
+
+- **Fixed**: `PeerMessage` ROS 서비스에 출처 인증을 추가합니다. gRPC 계층은 peer 토큰을 검증하지만 이 로컬 ROS 서비스는 검증을 우회해, 같은 DDS 도메인의 다른 노드가 임의의 `peer_name` 을 신고해 협동 인박스에 메시지를 넣을 수 있었습니다. `PeerMessage.srv` 에 `auth_token` 을 추가하고 채널 노드가 주입하면, 에이전트가 SHA-256 다이제스트 상수 시간 비교로 검증합니다. 불일치·누락 메시지는 인박스에 넣지 않고 저널에 `reason=peer_token_missing|peer_token_mismatch` 로 남깁니다.
+- **Changed**: 인증 토큰은 **기존 `GRPC_PEER_TOKEN` 을 그대로 사용**합니다. 토큰을 늘리면 다른 팀과 협업할 때 배포·회전 관리가 어려워지므로 별도 env 를 만들지 않았습니다. 내부 경로에만 다른 값을 쓰려면 launch 에서 `peer_message_token` 파라미터로 덮어씁니다(기본값 = `GRPC_PEER_TOKEN`). 토큰이 없으면 기동 시 경고를 남기고 검증하지 않습니다(하위 호환).
+- **Added**: peer별 원격 스킬 스코프 `remote_allowed_skills_by_peer_json`. 전역 원격 allowlist 와의 교집합만 허용하므로 스코프가 권한을 넓힐 수 없고, 빈 목록(`[]`)이면 해당 peer 는 어떤 스킬도 위임할 수 없습니다.
+- **Fixed**: AGX pose 도달 판정이 위치만 비교해 자세가 크게 틀려도 "도달"로 보고하던 문제를 보완합니다. 자세 오차를 `orientation_error_rad` 로 보고하고, `manipulation_agx_pose_orientation_tolerance_rad`(기본 0)를 설정하면 자세도 도달 조건에 포함합니다. 위치만 확인한 이동은 완료 메시지에 `자세 오차 …, 미검증`을 덧붙입니다.
+- **Fixed**: `arm_pose`·`move_joints`·`move_pose`·`open/close_gripper`·`head_pan_tilt` 실패에 `failed_stage`·`partial_execution`·`executed_steps` 를 추가해 `grasp`/`place` 와 보고 형식을 맞추고, 드라이버의 예상 밖 예외를 스킬 경계에서 구조화된 실패로 변환합니다.
+- **검증**: 신규 테스트 34개(peer 인증·스코프 18, 토큰 출처 3, pose 자세 7, 실패 보고 3, 그 외 3). `task verify` 통과(3232 passed). 재빌드가 필요한 인터페이스 변경(`PeerMessage.srv` 포함)입니다. 실제 다중 로봇 환경·실기 로봇 명령은 미검증입니다.
+
+## 2026-11-16 — 대시보드 대형 파일 분리와 단일 검증 게이트
+
+- **Changed**: `application/scenario_runner.py`(1258줄)를 책임별 4개 모듈로 나눕니다. `scenario_config`(설정 검증·정규화·CLI 기본값), `scenario_remote`(원격 조회·캐시·상태 문구), `scenario_steps`(10개 step 핸들러), `scenario_runner`(실행 세션·스레드·보고서). `scenario_runner` 가 `ScenarioConfig`·`parse_user_server_config`·`normalize_host_entry`·`resolve_cli_config_defaults` 를 재노출해 기존 import 경로를 유지합니다.
+- **Changed**: `web/assets/app.js`(1283줄)에서 표시용 순수 함수를 `render_utils.js`·`snapshot_view.js`·`scenario_view.js` 로 분리하고 `web/index.html` 로드 순서를 갱신합니다. `app.js` 는 DOM 배선과 패널 상태만 담당합니다. 이전에는 정적 정규식 검사만 있던 시나리오 표/배너 렌더를 `node` 실행 테스트로 검증합니다.
+- **Fixed**: 상태 배너가 서버가 보낸 알 수 없는 `state` 문자열을 이스케이프 없이 HTML 로 넣던 문제를 수정합니다(`escapeHtml` 적용). 표 행 템플릿의 이스케이프 적용도 실행 테스트로 고정합니다.
+- **Added**: 커밋/CI 단일 게이트 `task verify`(preflight → lint → contract-check → unit-test)를 추가하고 AGENTS.md §5 에 기록합니다.
+- **검증**: 분리 전후 동작 동등성을 차등 검증했습니다(10개 설정 시나리오 × 조회·동기화·보고서·step 14종 → 응답 JSON·fetcher URL/헤더/타임아웃·캐시 파일 동일, JS 는 구/신 `app.js` DOMContentLoaded 출력 5030바이트 동일). `task verify` 통과(3232 passed/169 deselected, lint·contract-check 포함). `adapters/ros_adapter.py`(689줄)는 rclpy 그래프 의존이 커 동작 불변 증명 비용이 높아 분리하지 않았습니다.
+
+## 2026-11-16 — 안전 가드 보강과 품질 게이트 복구
+
+- **Fixed**: 비상 정지가 매니퓰레이션 경로를 차단하지 않던 문제를 수정합니다. `MoveItManipulationRuntime`이 팔·그리퍼·헤드 명령을 백엔드로 넘기기 전에 `_emergency_stop_latched`/`is_emergency_stopped()`를 검사하고, 스킬 결과에 `stopped_by=emergency_stop`·`failure_reason=emergency_stop_active`를 싣습니다. 이전에는 `emergency_stop`이 `/cmd_vel` 정지와 Nav2 cancel만 수행해 래치 후에도 팔 명령이 발행됐습니다.
+- **Fixed**: 조인트 한계 검증을 fail-closed로 바꿉니다. 관절 값을 지정하는 명령(`move_joints`, 그리퍼 preset, 조인트 맵이 정의된 named pose)은 `ROBOT_LIMITS.json`이 없으면 실행하지 않고 `failure_reason=robot_limits_missing`으로 실패합니다(`ManipulationLimitsUnavailableError`). 근거 데이터 없이 통과시키던 이전 동작을 제거했습니다. MoveIt 측 named pose는 URDF/MoveIt 한계로 검증되므로 차단 대상이 아닙니다.
+- **Fixed**: 대시보드 `POST /api/scenarios/sync`의 권한을 `readonly`에서 `control`로 올립니다. 이 경로는 사용자가 입력한 호스트로 대시보드가 직접 HTTP 요청을 보내는 유일한 지점이었습니다. `config_server_allowlist` 파라미터로 허용 호스트를 고정할 수 있고, 링크로컬·클라우드 메타데이터 주소(`169.254.0.0/16`, `metadata.google.internal`, `fd00:ec2::254`)는 허용 목록과 무관하게 항상 거부합니다.
+- **Fixed**: Maestro 관제 중 자율협동 우회를 차단합니다. 루프가 매 사이클 `MAESTRO_ENABLED`를 재확인해 `reason=maestro_control_active`로 세션을 종료하고, `_send_to_peer`/`_execute_task`도 같은 검사를 거칩니다. 기존에는 시작 시점 검사만 있어 런타임에 관제가 켜지면 실행 중인 루프가 계속 협업했습니다.
+- **Fixed**: `coordinate_peer_task`의 `max_retries`(0~2)와 `timeout_sec`(0~300초)를 검증·상한 처리하고, `total_budget_sec`(기본 600초, 1~1800초) 전체 예산을 추가합니다. 이전에는 `int()`/`float()` 직접 변환이라 비정수 입력이 예외로 번지고 재시도 상한이 없었습니다.
+- **Fixed**: Maestro fleet connector의 무한 성장·무제한 대기를 제거합니다. `CommandJournal`에 행 상한(5000)과 insert 시 prune, `undelivered()` 상한(500)을 두고, 명령 deadline을 1~600초로 클램프(누락 시 60초), 동시 명령 상한(32, `emergency_stop`/`cancel_task`는 예외), reconnect 시도 상한(20)과 backoff 캡(30초), disconnect 대기 상한(30초)을 적용합니다.
+- **Changed**: `task lint`에 `ruff format --check src/`를 포함하고, 저장소 전체 Python 소스를 `ruff format`으로 정렬합니다(141개 파일, 포맷만 변경). `E501` ignore의 전제("line-length는 formatter가 담당")를 실제 게이트로 만족시키기 위함입니다. `task unit-test`는 `task preflight`를 먼저 실행해 빌드 산출물·proto 생성물 누락을 코드 오류로 오해하지 않도록 안내합니다.
+- **Changed**: `pyproject.toml` ↔ `Dockerfile` 역방향 의존성 검사를 `scripts/check_docker_deps.py`에 추가합니다. Dockerfile에 `pytest-asyncio`를 추가해 이미지 안에서 async 테스트가 수집 실패하지 않게 하고, `opencv-python`은 ROS `cv_bridge`/`python3-opencv` 제공 사실을 `PROJECT_ONLY`에 사유와 함께 등록합니다.
+- **Fixed**: `prompts.py`와 `SKILLS.former*.md`의 중복 강제 표현 3건을 정리해 프롬프트 톤 게이트(`check_prompt_tone.py`, 한도 10)를 다시 통과시킵니다. 기준 커밋에서 재현되던 `test_manipulation_grasp_place.py` 10개 실패는 메모리 fake의 `get_object_location` 시그니처(`include_objects`) 미반영이 원인이었으며 대역을 실제 API에 맞춰 해소했습니다.
+- **Removed**: 규칙 위반 문서를 정리합니다. 미구현 설계안·중복 구조 문서·생성물을 삭제하고, 당시의 이슈 기록과 요청 흐름 가이드를 README 상세 가이드 표에 등록합니다. `AGENTS.md` 패키지 표에 `robo_claw_dashboard`·`robo_claw_cli`·`tofu_msgs`·`task_manager_msgs`를 추가합니다.
+- **검증**: `ruff check`·`ruff format --check`·스킬 카탈로그·프롬프트 톤·Dockerfile 의존성·`go vet` 통과, `rclaw contract check` 3항목 통과. 단위 테스트 3137 passed/167 deselected(agent·channel·discovery·grpc·dashboard·bringup, `-m "not ros2 and not hardware"`). 선별 컬럼 빌드(`robo_claw_msgs`·`task_manager_msgs`·`tofu_msgs`·`robo_claw_core`·agent·channel·discovery·grpc·dashboard·bringup) 완료. 실기 로봇 명령·실제 Maestro 연결·대시보드 브라우저 확인은 미검증입니다.
+
+## 2026-11-12 — CLOiD latched 지도 freshness 차단 수정
+
+- **Fixed**: `map_is_static=false` 갱신형 지도에 적용하던 10초 stamp freshness 상한이 latched(transient-local) 맵까지 차단해 CLOiD `/lio/grid_map`을 "수신 불가"로 실패시키던 문제를 수정합니다. CLOiD `grid_map_node`는 맵을 1회 발행한 뒤 stamp를 갱신하지 않으므로 정지 상태에서 stamp가 수 시간 과거로 남아 모든 지도 스킬이 timeout 됐습니다. latched 맵은 stamp와 관계없이 수용하고 freshness는 volatile 스트림에만 적용합니다.
+- **Added**: `capture_map`·`get_map_visual`의 `map_metadata.map_age_sec`에 맵 나이를 보고합니다.
+- **Changed**: `wait_for_message`의 `fresh_transient_local` 파라미터와 `map_messages.map_is_static` 헬퍼를 제거합니다. `map_is_static` ROS 파라미터는 선언·문서화를 유지합니다.
+- **검증**: `test_map_message_freshness.py` 15개, `test_map_capture_delivery.py` 2개, `test_map_topic_selection.py`·`test_autonomous_map_topic.py` 93개(Python 3.12 ROS 환경) 통과, Ruff 통과. CLOiD 1호 실측으로 `/lio/grid_map`이 `nav_msgs/OccupancyGrid`(RELIABLE/TRANSIENT_LOCAL)이고 stamp가 약 5.7시간 과거임을 확인했습니다. 수정 후 실기 스킬 재호출·이미지 반환은 미검증입니다.
+
+## 2026-11-12 — 지도 목표 선택을 이동 메시지로 전달
+
+- **Added**: 대시보드에 초기 위치와 분리된 목표 선택·메시지 미리보기·전송·진행 표시를 추가합니다. 지도 클릭만으로 이동하지 않고 기존 `/api/chat`·`ExecuteTask`·플래너 경로를 사용합니다. 지도 원점 회전·배율·빈 셀·프레임을 검증합니다.
+- **Added**: 지도 이동 요청을 HTTP 202로 접수하고 요청별 목표·상태를 기존 상태 폴링에 제공합니다. 중복·충돌·취소·결과 미확인을 구분하며 전송이나 취소 요청 수락을 도착·정지 확인으로 표시하지 않습니다.
+- **Fixed**: 플래너 목표 변경·추가 동작·중첩 원격 위임을 차단하고 기존 주행 준비 동작은 엔진이 신뢰한 항목만 유지합니다. 준비·주행 결과가 불명확하면 재실행을 막으며, 실행 오류를 동기 폴백으로 두 번 실행하지 않습니다.
+- **Fixed**: 실제 네비게이션의 결과 증거·로봇·좌표·지도 식별자를 검증해 도착을 표시합니다. 선택 만료의 미실행 검증 결과와 장기 주행 상태를 전달하고 최근 결과를 화면에 복원합니다. 초기 위치의 회전 지도 경계 검증도 보완합니다.
+- **검증**: agent·dashboard 빌드, 선택 colcon 21개 묶음·438개 사례, 회귀 pytest 3085개, 실제 Chrome→메시지→ROS 액션→플래너·검증→fake Nav2→도착 표시를 검증합니다. 기존 조작 테스트 파일은 기준 커밋에서도 10개 실패가 재현되어 회귀에서 제외하며 hardware 사례 1개는 제외합니다. 실기 이동·재배포·재시작 후 복구는 미검증입니다.
+
+## 2026-11-12 — 단발 정리·CLOi 시연 진행의 대시보드 연결
+
+- **Fixed**: `tidy_home`·`cleanup_demo`의 장소 확인·이동·관찰·위임·대기·결과를 협동 관측에 연결합니다. 실험 로그 설정이나 자율협동 시작 없이 진행을 표시하고, 실행별 활동은 기존 자율협동 세션과 분리합니다.
+- **Added**: 현재 단계·동료·시연 요청 상태를 대시보드에 표시합니다. `motion_requested`, `waiting_for_peer`, `cancel_requested`, `reported_to_maestro`를 구분하고 모션 요청을 실제 정리 완료로 표시하지 않습니다.
+- **Changed**: `CallPeerRobot.srv` 응답에 `result_json`을 추가하고, gRPC·ROS 직접 위임의 구조화된 시연 결과를 `peer_result`로 보존합니다. 관련 메시지·agent·channel 재빌드가 필요합니다.
+- **Fixed**: 동일 시연 요청의 재요청이 진행 중인 관측을 덮어쓰지 않도록 소유권을 보호합니다. 종료 후 불명확한 응답을 대기 중으로 남기지 않고, 구체 작업 상태와 한국어 단계 표시를 우선합니다. 기존 모션·허용목록·timeout·재시도·Maestro 실행 정책은 유지합니다.
+- **검증**: 관련 pytest 1079개와 colcon 37개 묶음·660개 사례, ROS 패키지 4개 빌드, 로컬 gRPC→ROS→실제 스킬·BT→대시보드 HTTP·Chrome 표시를 검증합니다. former0047→cloid01 조합은 fake 하드웨어로 모사하며 실제 로봇 명령은 실행하지 않습니다. 양쪽 로봇 배포 후 실기 재시연은 미검증입니다.
 
 ## 2026-11-12 — 협동 상세 로그와 대시보드 관측 패널
 
@@ -34,7 +375,7 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
 
 ## 2026-11-10 — CLOiD EtherCAT 라이선스 운영 진단 문서
 
-- **Added**: [CLOiD EtherCAT 라이선스 진단 문서](docs/TOFU_ETHERCAT_LICENSE.md)를 추가합니다. CLOiD2의 약 62분 후 관절 제어 중단과 라이선스 누락 검증 결과를 정리하며, 미해결 상태와 정식 키 발급 후 70분 이상 재검증 필요성을 명시합니다.
+- **Added**: CLOiD EtherCAT 라이선스 진단 문서를 추가합니다. CLOiD2의 약 62분 후 관절 제어 중단과 라이선스 누락 검증 결과를 정리하고, 이후 재사용 가능한 상태 점검 절차를 CLOiD 가이드에 통합합니다.
 
 ## 2026-11-10 — AGX 보존 관절을 포함한 전체 명령 한계 검증
 
@@ -362,8 +703,8 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
   시간초과·오류 경로를 로컬과 실기에서 실행해 확인했습니다. 실기 0045 에서 `ros2 control
   list_controllers`(`base_controller ... active`)와 `/base_controller/odom` publisher 확인
   명령이 그대로 동작하는 것도 확인했습니다. 재부팅 검증 결과는 아래 두 항목에 적었습니다.
-- 문서: `former/FORMER_GUIDE.md` 10절(unit 구성·베이스 준비·DDS 설정·설치 절차),
-  `docs/NAVI_ISSUE.md` 3.9절(같은 증상의 진단 절차)을 갱신했습니다.
+- 문서: `former/FORMER_GUIDE.md` 10절(unit 구성·베이스 준비·DDS 설정·설치 절차와
+  같은 증상의 진단 절차)을 갱신했습니다.
 - 재부팅 검증 1차(2026-10-29 18:14, 두 로봇): base·nav·agent unit 모두 `active`,
   `NRestarts 0`, `base_controller` active, `/base_controller/odom` publisher 1,
   `odom→base_link` TF 존재, `/amcl_pose` 발행, nav 로그의 `Message Filter dropping`
@@ -895,7 +1236,7 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
   - `former/scripts/check_nav_params.py` 추가: `recovery_alpha` 0.0, footprint/inscribed 범위, global·local 일치, inflation 절벽, 해상도, `scan_restamped` 토픽을 계약으로 검사합니다(이전 파라미터는 FAIL, 현재 PASS).
   - `former/scripts/nav_map_tools.py` 추가: 지도 잡음 통계·병목 폭·clearance 임계값별 계획 가능 면적을 계산하고(`analyze`), 고립 점 제거 + 벽 1셀 구멍 폐쇄(`clean`)를 수행합니다.
   - `former/maps/map_konjiam_L_107-1_clean.pgm/.yaml` 생성: occupied 2,968→2,697, 고립 점 216→25, clearance>0.205 계획 가능 면적 79,317→82,598, 최대 연결 영역 77,445→82,592(컴포넌트 8→3). 경로별 최소 통과 폭은 `(6.59,-2.28)` 0.70→0.80 m, `(9.55,0.45)` 0.70→0.73 m, `(-1.90,3.50)` 0.20→0.60 m, `(-4.90,3.00)` 0.36→0.45 m 로 넓어졌습니다. 원본 지도는 유지합니다.
-- **검증**: `python3 former/scripts/check_nav_params.py` PASS(2/2), 정리 지도 재분석 결과 위 수치 재현. 실기 주행 검증(0.70~0.73 m 문 왕복, `failed to create plan`/`spin failed` 0건)은 대기 상태이며, 절차와 주의사항은 `former/FORMER_GUIDE.md` 9.6~9.7절과 `NAVI_ISSUE.md` 3.8절에 정리했습니다.
+- **검증**: `python3 former/scripts/check_nav_params.py` PASS(2/2), 정리 지도 재분석 결과 위 수치 재현. 실기 주행 검증(0.70~0.73 m 문 왕복, `failed to create plan`/`spin failed` 0건)은 대기 상태이며, 절차와 주의사항은 `former/FORMER_GUIDE.md` 9.6~9.7절에 정리했습니다.
 
 ## 2026-10-24 — 복합 명령 하위 단계 Eligibility Gate
 
@@ -1900,7 +2241,7 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
 
 ### 2026-08-12
 
-- **report-20260812-110850 실패 5건(tc03/07/10/11/12) 원인 규명 — 코드가 아니라 배포·설정**
+- **2026-08-12 실기 검증 실패 5건(tc03/07/10/11/12) 원인 규명 — 코드가 아니라 배포·설정**
   - **데이터 확인**: Qdrant 스냅샷(15 포인트) payload 디코딩 결과 `type=location` 3건이 질의보다 **먼저** 정상 저장돼 있었다. 충전대(3.81, 0.71) 11:09:45 / 거실(0.83, 0.69) 11:11:01 / 키친(-5.18, -1.13) 11:11:46, 모두 `location_name`+x/y 정상. tc03은 저장 12초 뒤 질의였다.
   - **코드 검증**: 위 15건을 그대로 스텁 스토어에 넣고 현재 `RAGSearchSkill.execute()` 를 실패한 5개 프롬프트로 실행 → **시맨틱맵/스토어 조합 4가지 중 3가지에서 정답**, "시맨틱맵 비어있음 + `list_entries()` 예외" 조합에서만 "검색 결과가 없습니다"가 재현됐다. 즉 현재 소스는 이 실패를 내지 않는다.
   - **배포 낙후 확증**: 스냅샷 `mutable_id_tracker.mappings` 에서 15개 point ID 를 추출해 UUID 버전 니블 확인 → **전부 v4**. UUIDv7 커밋(`de321fa`, 10:52)이 테스트(11:08) 빌드에 없었다. → **HEAD 로 이미지 재빌드 후 재측정이 선행 조건.**
@@ -1970,8 +2311,8 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
 
 #### 2026-08-14 — 실기 검증 통과(31b 17/17) + 규칙이 LLM 출력을 훼손하던 문제 정정
 
-- **08-11~08-12 수정의 실기 검증 완료.** `report-20260813-094959-gemma4_31b`: **PASS 17 / FAIL 0**. 작동 근거는 응답 형태다 — tc03/07/11/12 가 `'충전대'의 위치는 x: 3.78, y: 0.86 입니다.` 로, **`지식 N건을 검색했습니다` 접두어가 없다** = `_semantic_location_answer` 가 임베딩을 거치지 않고 확정 답변. tc17(산문 응답)도 통과. 부수 검증: robo_talk 헤더의 `일치 ✅`, 리포트에 `result_json` 블록 최초 출현.
-  - `report-20260814-111550`(e4b): PASS 14 / FAIL 3 — **기존 6건은 전부 해소**되고 새 실패 3건은 아래 이동 오라우팅 **1건 + 연쇄 2건**이었다(tc16/17 은 `identify_location` 이 정확히 동작했으나 tc15 가 이동을 안 해 기대값과 어긋난 것).
+- **08-11~08-12 수정의 실기 검증 완료.** `2026-08-13 실기 검증`: **PASS 17 / FAIL 0**. 작동 근거는 응답 형태다 — tc03/07/11/12 가 `'충전대'의 위치는 x: 3.78, y: 0.86 입니다.` 로, **`지식 N건을 검색했습니다` 접두어가 없다** = `_semantic_location_answer` 가 임베딩을 거치지 않고 확정 답변. tc17(산문 응답)도 통과. 부수 검증: robo_talk 헤더의 `일치 ✅`, 리포트에 `result_json` 블록 최초 출현.
+  - `2026-08-14 실기 검증`(e4b): PASS 14 / FAIL 3 — **기존 6건은 전부 해소**되고 새 실패 3건은 아래 이동 오라우팅 **1건 + 연쇄 2건**이었다(tc16/17 은 `identify_location` 이 정확히 동작했으나 tc15 가 이동을 안 해 기대값과 어긋난 것).
 
 - **⭐ 규칙이 올바른 LLM 개체명 추출을 덮어쓰던 문제 정정 (설계 방향 수정)**
   - **증상**: 저장된 장소명이 `키친` 이 아니라 **`키친으`** (실측 08-13/08-14 리포트: `'키친으'의 위치는 …`). 파급으로 질의 `키친` 과 이름이 불일치해 **키친만 시맨틱 단락이 안 걸리고** 일반 벡터검색으로 열화됐다.
@@ -2005,7 +2346,7 @@ ROS 2 기반 로봇 에이전트 런타임 **RoboClaw**의 변경 이력. 최신
 
 - 회귀 +4(총 44): `get_location` 이 시맨틱맵/`navigated_coordinate`/근거 없음 3케이스 + LLM 파라미터 존중. 기존 라우팅 기대값 3건은 `rag_search` → `get_location` 으로 갱신.
 - 검증: `rag_regression 44 passed`, 에이전트 유닛 **307 passed**(병합으로 +5, ROS 의존 4건은 기존 환경 실패), 채널 `15 passed`, ruff 신규 findings 0(I001 2건은 병합 전에도 존재).
-- **⭐ 실기 검증 완료 (2026-08-14 12:14, `report-20260814-121456-gemma3_e4b-allpass.md`)**: **gemma4:e4b 로 PASS 17 / FAIL 0**. 헤더 `일치 ✅`(실행코드=이미지=`65c20d6`).
+- **⭐ 실기 검증 완료 (2026-08-14 12:14)**: **gemma4:e4b 로 PASS 17 / FAIL 0**. 헤더 `일치 ✅`(실행코드=이미지=`65c20d6`).
   - tc03/04/07/11/12: 접두어 없는 좌표 답변 → `get_location` 확정 경로 동작(임베딩 미경유).
   - tc10: `'키친'의 위치는 …` — 조사 우선순위 역전 수정 확인(수정 전 `'키친으'`).
   - tc15: `키친 (-5.16, -1.16)지점으로 이동 완료` — 이동 오라우팅 안전망 동작. tc16/17 연쇄 실패도 해소.

@@ -26,6 +26,11 @@ func isEnvTrue(envMap map[string]string, key string) bool {
 	return v == "true" || v == "1" || v == "yes" || v == "on"
 }
 
+// isHostEnvTrue 호스트 프로세스 환경변수가 참 값을 갖는지 확인합니다.
+func isHostEnvTrue(key string) bool {
+	return isEnvTrue(map[string]string{key: os.Getenv(key)}, key)
+}
+
 // FindAvailablePort 지정한 포트번호부터 증가하며 비어있는 첫 포트를 반환합니다.
 func FindAvailablePort(startPort string) string {
 	var portNum int
@@ -140,38 +145,105 @@ func PathExists(path string) bool {
 	return err == nil
 }
 
-// DefaultButlerScriptsDir butler 실행 스크립트의 고정 경로.
-// butler 로봇은 이 경로가 존재해야 정상 동작한다.
-const DefaultButlerScriptsDir = "/home/seoyc/Workspace/ros/butler/products/prd_butler_v01_magok_w02/script"
-
-// DefaultButlerSourceDir butler ROS 2 워크스페이스(소싱용) 고정 경로.
-const DefaultButlerSourceDir = "/home/udr/workspace/butler_v01_config/cloi2_ws"
-
-// ResolveButlerScriptsDir butler 스크립트 경로를 결정한다.
-// 우선순위: envMap/환경변수(RC_BUTLER_SCRIPTS_DIR) -> 프로젝트 루트/butler_scripts -> 고정 경로.
-// 고정 경로마저 없으면 빈 문자열을 반환한다.
-func ResolveButlerScriptsDir(envMap map[string]string, projectRoot string) string {
-	if dir := ResolveEnvWithFallback(envMap, "RC_BUTLER_SCRIPTS_DIR"); dir != "" {
-		return dir
-	}
-	localDir := filepath.Join(projectRoot, "butler_scripts")
-	if PathExists(localDir) {
-		return localDir
-	}
-	if PathExists(DefaultButlerScriptsDir) {
-		return DefaultButlerScriptsDir
-	}
-	return ""
+// rosDistroSetupFiles 는 ROS 배포판 감지에 사용하는 setup 파일 경로입니다.
+// scripts/run_in_ros_env.sh 와 동일한 순서를 유지해, 같은 호스트에서 두 진입점이
+// 서로 다른 배포판을 소싱하는 문제를 막습니다.
+var rosDistroSetupFiles = []struct {
+	Name string
+	Path string
+}{
+	{Name: "humble", Path: "/opt/ros/humble/setup.bash"},
+	{Name: "jazzy", Path: "/opt/ros/jazzy/setup.bash"},
 }
 
-// ResolveButlerSourceDir butler 소스(소싱용) 경로를 결정한다.
-// 우선순위: envMap/환경변수(RC_BUTLER_SOURCE_DIR) -> 고정 경로.
-func ResolveButlerSourceDir(envMap map[string]string) string {
-	if dir := ResolveEnvWithFallback(envMap, "RC_BUTLER_SOURCE_DIR"); dir != "" {
-		return dir
+// DetectRosDistro 실행 환경의 ROS 배포판을 결정합니다.
+// 우선순위: ROS_DISTRO 환경변수 -> /opt/ros/<distro>/setup.bash 존재 여부 -> jazzy.
+func DetectRosDistro() string {
+	if distro := os.Getenv("ROS_DISTRO"); distro != "" {
+		return distro
 	}
-	if PathExists(DefaultButlerSourceDir) {
-		return DefaultButlerSourceDir
+	for _, candidate := range rosDistroSetupFiles {
+		if PathExists(candidate.Path) {
+			return candidate.Name
+		}
 	}
-	return ""
+	return "jazzy"
+}
+
+// 시뮬레이션 엔진 선택값.
+const (
+	// SimEngineAuto 기본 엔진을 자동 선택합니다(= stub).
+	SimEngineAuto = "auto"
+	// SimEngineStub Gazebo 없이 도는 RoboClaw 전용 시뮬레이터(robo_claw_sim).
+	SimEngineStub = "stub"
+)
+
+// simEngineAliases 사용자가 입력할 수 있는 별칭.
+var simEngineAliases = map[string]string{
+	"":         SimEngineAuto,
+	"auto":     SimEngineAuto,
+	"stub":     SimEngineStub,
+	"lite":     SimEngineStub,
+}
+
+// removedSimEngines 제거된 엔진 별칭과 안내 메시지입니다.
+var removedSimEngines = map[string]string{
+	"gz":       "Gazebo 시뮬레이션 경로는 제거되었습니다. Gazebo 없이 도는 stub 엔진을 쓰세요",
+	"harmonic": "Gazebo 시뮬레이션 경로는 제거되었습니다. Gazebo 없이 도는 stub 엔진을 쓰세요",
+	"classic":  "Gazebo 시뮬레이션 경로는 제거되었습니다. Gazebo 없이 도는 stub 엔진을 쓰세요",
+	"gazebo":   "Gazebo 시뮬레이션 경로는 제거되었습니다. Gazebo 없이 도는 stub 엔진을 쓰세요",
+}
+
+// SupportedSimEngines `--engine` 로 지정 가능한 값 목록(도움말·오류 메시지용).
+var SupportedSimEngines = []string{SimEngineAuto, SimEngineStub}
+
+// NormalizeSimEngine `--engine` 값을 정규화합니다. 지원하지 않는 값이면 오류를 반환합니다.
+func NormalizeSimEngine(requested string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(requested))
+	if hint, removed := removedSimEngines[key]; removed {
+		return "", fmt.Errorf("지원하지 않는 시뮬레이션 엔진입니다: %q (%s)", requested, hint)
+	}
+	normalized, ok := simEngineAliases[key]
+	if !ok {
+		return "", fmt.Errorf(
+			"지원하지 않는 시뮬레이션 엔진입니다: %q (가능: %s)",
+			requested, strings.Join(SupportedSimEngines, ", "))
+	}
+	return normalized, nil
+}
+
+// ResolveSimEngine 요청값으로 실제 launch 에 넣을 엔진을 결정합니다.
+//
+// Gazebo 경로 제거로 지원 엔진은 stub 뿐이므로, auto(또는 잘못된 값)는 stub 입니다.
+func ResolveSimEngine(requested string) string {
+	return SimEngineStub
+}
+
+// SupportedSimBackends 시뮬레이터 백엔드(robo_claw_sim) 선택값.
+var SupportedSimBackends = []string{"kinematic", "mujoco"}
+
+// NormalizeSimBackend `--sim-backend` 값을 검증/정규화합니다.
+func NormalizeSimBackend(requested string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(requested))
+	if key == "" {
+		return "", nil
+	}
+	for _, candidate := range SupportedSimBackends {
+		if key == candidate {
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf(
+		"지원하지 않는 시뮬레이션 백엔드입니다: %q (가능: %s)",
+		requested, strings.Join(SupportedSimBackends, ", "))
+}
+
+// EnvFlagEnabled 환경변수 문자열이 참 값을 갖는지 확인합니다(대소문자 무관).
+func EnvFlagEnabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

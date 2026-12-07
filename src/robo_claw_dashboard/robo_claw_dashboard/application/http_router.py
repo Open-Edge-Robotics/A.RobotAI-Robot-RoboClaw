@@ -62,21 +62,42 @@ def _parse_body(body: Any) -> tuple[bool, Any]:
 
 
 def _handle_chat(body: Any, service: Any) -> HttpResponse:
-    """POST /api/chat - JSON body 를 검증하고 에이전트 메시지 전송."""
+    """POST /api/chat - 일반 채팅은 동기, map_goal 모드는 202 비동기 접수."""
     ok, payload = _parse_body(body)
     if not ok:
         return _json({"error": "잘못된 JSON"}, 400)
+
+    if isinstance(payload, dict) and "map_goal" in payload:
+        # map_goal 이 null/문자열이어도 일반 채팅으로 흘려보내지 않는다.
+        res = service.submit_map_goal(payload)
+        status_code = int(res.pop("status_code", 202 if res.get("success") else 400))
+        return _json(res, status=status_code)
 
     message = payload.get("message", "") if isinstance(payload, dict) else ""
     return _json(service.send_message(message))
 
 
 def _handle_initial_pose(body: Any, service: Any) -> HttpResponse:
-    """POST /api/initial_pose - 좌표를 검증하고 AMCL 초기 위치를 설정한다."""
+    """POST /api/initial_pose - 좌표를 검증하고 초기 위치(AMCL/LIO 시드)를 설정한다.
+
+    AMCL 로봇은 동기 발행 결과(200), CLOiD LIO 는 `/switch_mode` 접수(202)를 돌려준다.
+    """
     ok, payload = _parse_body(body)
     if not ok:
         return _json({"error": "잘못된 JSON"}, 400)
-    return _json(service.set_initial_pose(payload))
+    res = service.set_initial_pose(payload)
+    status_code = int(res.pop("status_code", 200)) if isinstance(res, dict) else 200
+    return _json(res, status=status_code)
+
+
+def _handle_localization_switch(body: Any, service: Any) -> HttpResponse:
+    """POST /api/localization/switch - 지도 선택/위치추정 모드 전환을 접수한다(202)."""
+    ok, payload = _parse_body(body)
+    if not ok:
+        return _json({"error": "잘못된 JSON"}, 400)
+    res = service.switch_localization_map(payload)
+    status_code = int(res.pop("status_code", 202 if res.get("success") else 400))
+    return _json(res, status=status_code)
 
 
 def _split_query(request_path: str) -> tuple[str, dict[str, str]]:
@@ -216,6 +237,8 @@ def route_http(
         return _json({"status": "ok", "dashboard": "robo_claw_dashboard"})
     if method == "GET" and path == "/api/map":
         return _json(service.map_snapshot())
+    if method == "GET" and path == "/api/localization":
+        return _json(service.localization_snapshot())
     if method == "GET" and path == "/api/config":
         return _json(service.config_snapshot())
     if method == "GET" and path == "/api/logs":
@@ -230,6 +253,8 @@ def route_http(
         return _handle_chat(body, service)
     if method == "POST" and path == "/api/initial_pose":
         return _handle_initial_pose(body, service)
+    if method == "POST" and path == "/api/localization/switch":
+        return _handle_localization_switch(body, service)
 
     # 시나리오 테스트 엔드포인트
     if method == "GET" and path == "/api/scenarios":

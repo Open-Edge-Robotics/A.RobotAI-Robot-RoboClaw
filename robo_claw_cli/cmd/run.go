@@ -161,6 +161,17 @@ func BuildRunLaunchArgs(envMap map[string]string, llmProvider, llmModel, channel
 	return args
 }
 
+// hasLaunchArg 사용자가 이미 전달한 런치 인자(예: sim_engine)가 있는지 확인합니다.
+func hasLaunchArg(args []string, name string) bool {
+	prefix := name + ":="
+	for _, arg := range args {
+		if strings.HasPrefix(arg, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func getEnvOrDefault(envMap map[string]string, key, fallback string) string {
 	if v, ok := envMap[key]; ok && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
@@ -177,23 +188,51 @@ func executeRosLaunch(launchFile string, launchArgs []string, debug bool, isSim 
 	// 1. 기존 프로세스 정리
 	logging.Info("이전 RoboClaw 프로세스 정리 중...")
 	_ = KillRoboClawProcs([]int{8080, 50051, 50052})
+	if isSim {
+		// gz sim server/gui 는 자체 프로세스 그룹으로 detach 되어 런치 그룹 정리에서
+		// 빠진다. 남아 있으면 새 gz 서버와 충돌해 create 가 월드 목록을 못 받는다.
+		if killed := KillSimRuntimeProcs(); killed > 0 {
+			logging.Info("이전 실행의 시뮬레이터 프로세스 %d개를 정리했습니다.", killed)
+		}
+	}
 
 	// 2. 환경변수 준비
 	env := os.Environ()
 	env = append(env,
 		"RMW_FASTRTPS_PUBLICATION_MODE=ASYNCHRONOUS",
 		"RMW_IMPLEMENTATION=rmw_cyclonedds_cpp",
-		"CYCLONEDDS_URI=<CycloneDDS><Domain><General><MaxMessageSize>131072B</MaxMessageSize><FragmentSize>1300B</FragmentSize></General><Internal><Watermarks><WhcHigh>2097152B</WhcHigh></Watermarks></Internal></Domain></CycloneDDS>",
 	)
+
+	// DDS 설정: 사용자가 CYCLONEDDS_URI 를 지정했으면 그대로 쓰고, 아니면 공통 설정을
+	// 넣는다(참여자 상한 포함). 인터페이스를 임의로 좁히지 않는다 — 시뮬레이터 참여자와
+	// 외부 도구(ros2 CLI, 대시보드 어댑터)가 같은 바인딩 집합을 써야 참여자 인덱스가
+	// 충돌하지 않고, 인덱스가 충돌하면 한쪽 locator 로의 쓰기가 실패해
+	// `ddsi_udp_conn_write ... failed with retcode` 가 고속 토픽에서 폭주한다.
+	if userURI := strings.TrimSpace(os.Getenv("CYCLONEDDS_URI")); userURI != "" {
+		env = append(env, "CYCLONEDDS_URI="+userURI)
+	} else {
+		env = append(env, "CYCLONEDDS_URI="+launcher.CycloneDdsUri("131072B", "2097152B"))
+	}
 
 	if debug {
 		env = append(env, "RCUTILS_LOGGING_MIN_SEVERITY_LEVEL=DEBUG")
 	}
 
 	if isSim {
+		// 시뮬레이션 도메인 격리(사용자가 이미 지정했으면 그대로 둔다).
+		if strings.TrimSpace(os.Getenv("ROS_DOMAIN_ID")) == "" {
+			simDomain := launcher.ResolveSimDomainID(nil)
+			env = append(env, "ROS_DOMAIN_ID="+simDomain)
+			logging.Info("시뮬레이션을 ROS 도메인 %s 로 격리합니다(실기기 도메인과 분리).", simDomain)
+			rich.Println("[cyan]ℹ[/cyan] 시뮬레이션 DDS 도메인: %s (변경: RC_SIM_DOMAIN_ID)", simDomain)
+		}
 		env = append(env, "RCUTILS_COLORIZED_OUTPUT=1", "QT_QPA_PLATFORM=xcb", "GZ_RENDERING_BACKEND=ogre2")
-		gzModelPath := filepath.Join(projectRoot, "install", "robo_claw_bringup", "share", "robo_claw_bringup", "models")
-		env = append(env, fmt.Sprintf("GZ_SIM_RESOURCE_PATH=%s", gzModelPath))
+		// 이 저장소는 Gazebo 모델/world 자산을 포함하지 않으므로 install 경로를
+		// 임의로 넣지 않는다(존재하지 않는 경로는 모델 탐색을 흔든다).
+		// 사용자가 명시한 리소스 경로는 그대로 전달한다.
+		if gzPath := os.Getenv("GZ_SIM_RESOURCE_PATH"); gzPath != "" {
+			env = append(env, fmt.Sprintf("GZ_SIM_RESOURCE_PATH=%s", gzPath))
+		}
 	}
 
 	argsToExec := append([]string{"launch", "robo_claw_bringup", launchFile}, launchArgs...)
@@ -219,7 +258,16 @@ func executeRosLaunch(launchFile string, launchArgs []string, debug bool, isSim 
 	cmd.Stderr = consoleErr
 	cmd.Stdin = os.Stdin
 
-	return cmd.Run()
+	// 런치를 별도 프로세스 그룹에서 실행하고, 종료 시 그룹 전체를 정리합니다.
+	// 런치가 중간에 실패해도 이미 기동된 노드가 고아로 남지 않습니다.
+	err := runLaunchProcess(cmd)
+	if isSim {
+		// 그룹 밖으로 detach 된 gz 프로세스를 마지막으로 회수한다.
+		if killed := KillSimRuntimeProcs(); killed > 0 {
+			logging.Info("종료 후 시뮬레이터 프로세스 %d개를 정리했습니다.", killed)
+		}
+	}
+	return err
 }
 
 // RunCmd 로컬 설정을 기반으로 RoboClaw 에이전트를 기동합니다.
@@ -277,12 +325,31 @@ func SimCmd() *wcli.Command {
 	var world string
 	var model string
 	var mapFile string
+	var engine string
+	var scenarioFile string
+	var simBackend string
+	var viz bool
+	var viewer bool
 
 	cmd := &wcli.Command{
 		Use:   "sim [llm] [model] [channel]",
 		Short: "로컬 환경(.env)을 기반으로 시뮬레이션 환경을 기동합니다.",
 		Run: func(ctx *wcli.Context) error {
 			projectRoot := launcher.GetProjectRoot()
+			resolvedEngine, err := launcher.NormalizeSimEngine(engine)
+			if err != nil {
+				return err
+			}
+			backendName, err := launcher.NormalizeSimBackend(simBackend)
+			if err != nil {
+				return err
+			}
+			if scenarioFile != "" && !launcher.PathExists(scenarioFile) {
+				return fmt.Errorf("시나리오 파일을 찾을 수 없습니다: %s", scenarioFile)
+			}
+			if viewer && backendName != "mujoco" {
+				return fmt.Errorf("--viewer 는 MuJoCo 뷰어입니다. --sim-backend mujoco 와 함께 사용하세요")
+			}
 			envFile := filepath.Join(projectRoot, ".env")
 			_, envMap, _ := launcher.ParseEnvFile(envFile)
 			if envMap == nil {
@@ -301,6 +368,24 @@ func SimCmd() *wcli.Command {
 
 			if nav2 {
 				extraArgs = append(extraArgs, "use_nav2:=true")
+			}
+			// 시뮬레이션 엔진은 Jazzy(Harmonic) 또는 stub 만 있다. 지정하지 않으면
+			// gz 로 해석되어 launch 기본값과 같은 값이 전달된다.
+			if backendName != "" && !hasLaunchArg(extraArgs, "sim_backend") {
+				extraArgs = append(extraArgs, fmt.Sprintf("sim_backend:=%s", backendName))
+			}
+			if viz && !hasLaunchArg(extraArgs, "sim_viz") {
+				extraArgs = append(extraArgs, "sim_viz:=true")
+			}
+			if viewer && !hasLaunchArg(extraArgs, "sim_viewer") {
+				extraArgs = append(extraArgs, "sim_viewer:=true")
+			}
+			if !hasLaunchArg(extraArgs, "sim_engine") {
+				simEngine := launcher.ResolveSimEngine(resolvedEngine)
+				extraArgs = append(extraArgs, fmt.Sprintf("sim_engine:=%s", simEngine))
+			}
+			if scenarioFile != "" && !hasLaunchArg(extraArgs, "scenario_file") {
+				extraArgs = append(extraArgs, fmt.Sprintf("scenario_file:=%s", scenarioFile))
 			}
 			if slam {
 				extraArgs = append(extraArgs, "use_slam:=true", "use_nav2:=true")
@@ -339,6 +424,16 @@ func SimCmd() *wcli.Command {
 	cmd.Flags().StringVar(&world, "world", "", "", "시뮬레이션 월드 파일명")
 	cmd.Flags().StringVar(&model, "model", "", "", "로봇 모델 지정")
 	cmd.Flags().StringVar(&mapFile, "map", "", "", "맵 파일 경로 지정")
+	cmd.Flags().StringVar(&engine, "engine", "", "auto",
+		"시뮬레이션 엔진: auto | stub (Gazebo 제거로 둘 다 동일, 하위 호환용)")
+	cmd.Flags().StringVar(&scenarioFile, "scenario", "",
+		"", "stub 엔진이 사용할 시나리오 YAML 경로")
+	cmd.Flags().StringVar(&simBackend, "sim-backend", "", "",
+		"시뮬레이터 백엔드: kinematic(기본) | mujoco")
+	cmd.Flags().BoolVar(&viz, "viz", "", false,
+		"RViz 시각화용 마커(/sim/world_markers) 발행")
+	cmd.Flags().BoolVar(&viewer, "viewer", "", false,
+		"MuJoCo 대화형 뷰어 사용(--sim-backend mujoco, DISPLAY 필요)")
 
 	return cmd
 }

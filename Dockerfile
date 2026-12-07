@@ -13,7 +13,7 @@ ENV LANG=C.UTF-8 \
     DEBIAN_FRONTEND=noninteractive \
     ROS_DISTRO=${ROS_DISTRO} \
     RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
-    CYCLONEDDS_URI=<CycloneDDS><Domain><General><MaxMessageSize>65535B</MaxMessageSize><FragmentSize>1300B</FragmentSize></General></Domain></CycloneDDS> \
+    CYCLONEDDS_URI=<CycloneDDS><Domain><General><MaxMessageSize>65535B</MaxMessageSize><FragmentSize>1300B</FragmentSize></General><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>200</MaxAutoParticipantIndex></Discovery></Domain></CycloneDDS> \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_ROOT_USER_ACTION=ignore \
@@ -61,18 +61,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # 4. ONNX Runtime (amd64: x64 / arm64: aarch64)
+# vendor/에 사본이 있으면 네트워크 없이 사용하고, 없을 때만 GitHub 릴리스에서 받는다.
+# 업스트림 릴리스 자산이 사라지면(예: v1.19.2 자산 404) 빌드가 통째로 막히므로
+# 두 아키텍처 사본을 vendor/에 보관한다. 사본이 있으면 아래 wget 경로는 실행되지 않는다.
 ARG TARGETARCH
 ARG ONNXRUNTIME_VERSION=1.19.2
+COPY vendor/ /tmp/ort_vendor/
 RUN case "${TARGETARCH}" in \
       amd64) ORT_ARCH="x64" ;; \
       arm64) ORT_ARCH="aarch64" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" && exit 1 ;; \
     esac && \
-    wget -q \
-    "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}.tgz" \
-    -O /tmp/ort.tgz && \
-    tar -xzf /tmp/ort.tgz -C /usr/local && \
-    rm /tmp/ort.tgz && \
+    ORT_TGZ="/tmp/ort_vendor/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}.tgz" && \
+    if [ -f "${ORT_TGZ}" ]; then \
+      echo "Using vendored ONNX Runtime ${ONNXRUNTIME_VERSION} (${ORT_ARCH})"; \
+    else \
+      echo "No vendored ONNX Runtime for ${ORT_ARCH}; downloading from GitHub"; \
+      wget -q \
+        "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}.tgz" \
+        -O "${ORT_TGZ}" ; \
+    fi && \
+    tar -xzf "${ORT_TGZ}" -C /usr/local && \
+    rm -rf /tmp/ort_vendor && \
     echo "/usr/local/onnxruntime-linux-${ORT_ARCH}-${ONNXRUNTIME_VERSION}/lib" \
          > /etc/ld.so.conf.d/onnxruntime.conf && \
     ldconfig
@@ -91,9 +101,11 @@ COPY pyproject.toml ./
 RUN pip3 install \
     "cmake>=3.24,<4" \
     "pytest>=7.4.0" \
+    "pytest-asyncio>=0.23.0" \
     "openai>=1.0.0" \
     "anthropic>=0.39.0" \
     "langsmith>=0.1.100" \
+    "langfuse==2.60.10" \
     "ollama>=0.1.0" \
     "pyTelegramBotAPI>=4.12.0" \
     "slack-sdk>=3.21.0" \
@@ -148,9 +160,11 @@ COPY src/robo_claw_dashboard/package.xml src/robo_claw_dashboard/package.xml
 COPY src/robo_claw_discovery/package.xml src/robo_claw_discovery/package.xml
 COPY src/robo_claw_grpc/package.xml src/robo_claw_grpc/package.xml
 COPY src/robo_claw_msgs/package.xml src/robo_claw_msgs/package.xml
+COPY src/robo_claw_sim/package.xml src/robo_claw_sim/package.xml
 COPY src/robo_claw_vision/package.xml src/robo_claw_vision/package.xml
 COPY src/task_manager_msgs/package.xml src/task_manager_msgs/package.xml
 COPY src/tofu_msgs/package.xml src/tofu_msgs/package.xml
+COPY src/lio_fr_system_msgs/package.xml src/lio_fr_system_msgs/package.xml
 
 # 8. ROS 의존성 설치 (rosdep)
 RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
@@ -162,17 +176,19 @@ RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
 
 # 9. 소스 코드 복사
 COPY src ./src
-COPY generate_protos.sh ./generate_protos.sh
+COPY scripts/generate_protos.sh ./scripts/generate_protos.sh
 
 # Python gRPC 모듈은 git에서 제외되는 생성물이므로 이미지 빌드 시 생성한다.
 # 생성 전에 실행하면 ament_python_install_package가 해당 모듈을 설치하지 않는다.
-RUN bash ./generate_protos.sh && \
+RUN bash ./scripts/generate_protos.sh && \
     test -s src/robo_claw_grpc/robo_claw_grpc/robo_pb2.py && \
     test -s src/robo_claw_grpc/robo_claw_grpc/robo_pb2_grpc.py && \
+    test -s src/robo_claw_grpc/robo_claw_grpc/fleet_control_pb2.py && \
+    test -s src/robo_claw_grpc/robo_claw_grpc/fleet_control_pb2_grpc.py && \
     test -s src/robo_claw_channel/robo_claw_channel/messenger_pb2.py && \
     test -s src/robo_claw_channel/robo_claw_channel/messenger_pb2_grpc.py && \
     PYTHONPATH=src/robo_claw_grpc:src/robo_claw_channel python3 -c \
-      'from robo_claw_grpc import robo_pb2, robo_pb2_grpc; from robo_claw_channel import messenger_pb2, messenger_pb2_grpc'
+      'from robo_claw_grpc import fleet_control_pb2, fleet_control_pb2_grpc, robo_pb2, robo_pb2_grpc; from robo_claw_channel import messenger_pb2, messenger_pb2_grpc'
 
 # 10. Colcon 빌드
 # buildx/QEMU에서 ROS export library 탐색이 깨져 메시지 패키지(robo_claw_msgs)는

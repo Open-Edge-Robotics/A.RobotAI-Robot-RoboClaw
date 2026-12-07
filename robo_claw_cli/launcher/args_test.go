@@ -466,3 +466,223 @@ func TestBuildCommonLaunchArgsGripperCameraTopics(t *testing.T) {
 		}
 	}
 }
+
+// 시뮬레이션 엔진은 Jazzy(Gazebo Harmonic) 또는 Gazebo 불필요한 stub 만 지원한다.
+// Humble(Gazebo Classic) 지원은 제거되어 인자 생성 단계에서 distro 분기가 없다.
+func TestBuildSimArgsSimEngineIgnoresDistro(t *testing.T) {
+	for _, distro := range []string{"jazzy", "humble", ""} {
+		lctx := baseCtx(map[string]string{})
+		lctx.RosDistro = distro
+		joined := strings.Join(BuildSimArgs(lctx), " ")
+		if !strings.Contains(joined, "sim_engine:=stub") {
+			t.Fatalf("distro=%q 에서도 stub 이어야 합니다. 실제: %s", distro, joined)
+		}
+	}
+}
+
+// RosDistro 가 비어 있으면 환경변수/설치 경로로 배포판을 감지해 엔진을 정한다.
+func TestBuildSimArgsFallsBackToDetectedDistro(t *testing.T) {
+	t.Setenv("ROS_DISTRO", "jazzy")
+	lctx := baseCtx(map[string]string{})
+	lctx.RosDistro = ""
+
+	joined := strings.Join(BuildSimArgs(lctx), " ")
+	if !strings.Contains(joined, "sim_engine:=stub") {
+		t.Fatalf("기본 엔진은 stub 이어야 합니다. 실제: %s", joined)
+	}
+}
+
+func TestDetectRosDistroPrefersEnvironment(t *testing.T) {
+	t.Setenv("ROS_DISTRO", "humble")
+	if got := DetectRosDistro(); got != "humble" {
+		t.Fatalf("환경변수 우선 실패: %s", got)
+	}
+}
+
+// 시뮬레이션은 Jazzy 단일 지원이다. humble 배포판에서는 조용히 gz 를 띄우지 않고
+// 시작 전에 명확한 오류로 중단해야 한다(ros_gz_sim 부재로 늦게 실패하는 것을 막는다).
+// Gazebo 경로가 제거되어 배포판 검증은 더 이상 필요하지 않다.
+func TestSimEngineRejectsRemovedGazebo(t *testing.T) {
+	for _, removed := range []string{"gz", "harmonic", "classic", "gazebo"} {
+		if _, err := NormalizeSimEngine(removed); err == nil {
+			t.Fatalf("%q 는 거부해야 합니다", removed)
+		}
+	}
+}
+
+// --engine 으로 전용 시뮬레이터(stub)를 선택하면 Gazebo 인자 없이 실행되어야 한다.
+func TestBuildSimArgsExplicitStubEngine(t *testing.T) {
+	lctx := baseCtx(map[string]string{})
+	lctx.RosDistro = "jazzy"
+	lctx.SimEngine = SimEngineStub
+	lctx.ScenarioFile = "src/robo_claw_sim/scenarios/navigate_basic.yaml"
+
+	joined := strings.Join(BuildSimArgs(lctx), " ")
+
+	if !strings.Contains(joined, "sim_engine:=stub") {
+		t.Fatalf("stub 엔진이 선택되지 않았습니다: %s", joined)
+	}
+	if !strings.Contains(joined, "scenario_file:=src/robo_claw_sim/scenarios/navigate_basic.yaml") {
+		t.Fatalf("시나리오 인자가 전달되지 않았습니다: %s", joined)
+	}
+}
+
+// --engine 을 주지 않으면 배포판 기본 엔진(Gazebo)을 유지한다(기존 동작 보존).
+func TestBuildSimArgsAutoEngineKeepsDistroDefault(t *testing.T) {
+	lctx := baseCtx(map[string]string{})
+	lctx.RosDistro = "jazzy"
+	lctx.SimEngine = SimEngineAuto
+
+	joined := strings.Join(BuildSimArgs(lctx), " ")
+	if !strings.Contains(joined, "sim_engine:=stub") {
+		t.Fatalf("auto 는 stub 이어야 합니다: %s", joined)
+	}
+	if strings.Contains(joined, "scenario_file:=") {
+		t.Fatalf("시나리오 미지정 시 인자를 만들면 안 됩니다: %s", joined)
+	}
+}
+
+func TestNormalizeSimEngine(t *testing.T) {
+	cases := map[string]string{
+		"":         SimEngineAuto,
+		"auto":     SimEngineAuto,
+		"stub":     SimEngineStub,
+		"STUB":     SimEngineStub,
+	}
+	for input, want := range cases {
+		got, err := NormalizeSimEngine(input)
+		if err != nil {
+			t.Fatalf("%q 정규화 실패: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("%q -> %q 기대, 실제 %q", input, want, got)
+		}
+	}
+
+	for _, removed := range []string{"classic", "gazebo", "gz", "harmonic", "mujoco"} {
+		if _, err := NormalizeSimEngine(removed); err == nil {
+			t.Fatalf("%q 는 거부해야 합니다", removed)
+		}
+	}
+}
+
+func TestResolveSimEngine(t *testing.T) {
+	if got := ResolveSimEngine("stub"); got != SimEngineStub {
+		t.Fatalf("명시값 우선 실패: %s", got)
+	}
+	if got := ResolveSimEngine(""); got != SimEngineStub {
+		t.Fatalf("auto 기본값은 stub 이어야 합니다: %s", got)
+	}
+	if got := ResolveSimEngine("gz"); got != SimEngineStub {
+		t.Fatalf("제거된 엔진은 stub 으로 되돌아야 합니다: %s", got)
+	}
+}
+
+// 제거된 classic 엔진을 명시하면 안내 메시지와 함께 거부해야 한다.
+func TestNormalizeSimEngineExplainsRemovedClassic(t *testing.T) {
+	_, err := NormalizeSimEngine("classic")
+	if err == nil {
+		t.Fatal("classic 은 거부해야 합니다")
+	}
+	if !strings.Contains(err.Error(), "제거") {
+		t.Fatalf("대체 엔진(gz/Jazzy) 안내가 필요합니다: %v", err)
+	}
+}
+
+// Gazebo 시뮬레이션은 노드를 50개 이상 띄운다. CycloneDDS 참여자 인덱스 상한을
+// 넣지 않으면 "Failed to find a free participant index" 로 노드가 abort 하므로,
+// 생성되는 URI 에 상한이 반드시 포함되어야 한다.
+func TestCycloneDdsUriIncludesParticipantLimit(t *testing.T) {
+	uri := CycloneDdsUri("131072B", "2097152B")
+
+	for _, want := range []string{
+		"<MaxMessageSize>131072B</MaxMessageSize>",
+		"<ParticipantIndex>auto</ParticipantIndex>",
+		fmt.Sprintf("<MaxAutoParticipantIndex>%d</MaxAutoParticipantIndex>", CycloneDdsMaxAutoParticipantIndex),
+		"<WhcHigh>2097152B</WhcHigh>",
+	} {
+		if !strings.Contains(uri, want) {
+			t.Fatalf("URI 에 %q 가 없습니다: %s", want, uri)
+		}
+	}
+	if CycloneDdsMaxAutoParticipantIndex < 64 {
+		t.Fatalf("참여자 상한이 너무 작습니다: %d", CycloneDdsMaxAutoParticipantIndex)
+	}
+}
+
+// Watermarks 를 주지 않으면 Internal 항목을 넣지 않는다(기존 동작 보존).
+func TestCycloneDdsUriOmitsWatermarksWhenNotRequested(t *testing.T) {
+	uri := CycloneDdsUri("65535B", "")
+
+	if strings.Contains(uri, "WhcHigh") {
+		t.Fatalf("watermark 미지정인데 Internal 항목이 들어갔습니다: %s", uri)
+	}
+	if !strings.Contains(uri, "<MaxAutoParticipantIndex>") {
+		t.Fatalf("참여자 상한이 빠졌습니다: %s", uri)
+	}
+}
+
+// 시뮬레이션 도메인은 실기기 도메인(기본 0)과 분리되어야 한다.
+func TestResolveSimDomainID(t *testing.T) {
+	t.Setenv("ROS_DOMAIN_ID", "")
+	t.Setenv("RC_SIM_DOMAIN_ID", "")
+	if got := ResolveSimDomainID(nil); got != DefaultSimDomainID {
+		t.Fatalf("기본 시뮬레이션 도메인은 %s 여야 합니다: %s", DefaultSimDomainID, got)
+	}
+	if DefaultSimDomainID == "0" {
+		t.Fatal("시뮬레이션 기본 도메인이 0(실기기 공유)이면 안 됩니다")
+	}
+
+	t.Setenv("RC_SIM_DOMAIN_ID", "77")
+	if got := ResolveSimDomainID(map[string]string{}); got != "77" {
+		t.Fatalf("RC_SIM_DOMAIN_ID 우선순위 실패: %s", got)
+	}
+
+	t.Setenv("ROS_DOMAIN_ID", "5")
+	if got := ResolveSimDomainID(map[string]string{"RC_SIM_DOMAIN_ID": "77"}); got != "5" {
+		t.Fatalf("명시한 ROS_DOMAIN_ID 를 존중해야 합니다: %s", got)
+	}
+
+	t.Setenv("ROS_DOMAIN_ID", "")
+	if got := ResolveSimDomainID(map[string]string{"ROS_DOMAIN_ID": "4"}); got != "4" {
+		t.Fatalf(".env 의 ROS_DOMAIN_ID 를 존중해야 합니다: %s", got)
+	}
+}
+
+// 시뮬레이션 env 주입은 전용 도메인과 DDS 공통 설정을 넣어야 한다.
+func TestApplySimDdsEnv(t *testing.T) {
+	t.Setenv("CYCLONEDDS_URI", "")
+	t.Setenv("ROS_DOMAIN_ID", "")
+	t.Setenv("RC_SIM_DDS_LAN", "")
+
+	env := applySimDdsEnv(&LaunchContext{EnvMap: map[string]string{}}, "65535B", "", nil)
+	joined := strings.Join(env, "\n")
+
+	if !strings.Contains(joined, "ROS_DOMAIN_ID="+DefaultSimDomainID) {
+		t.Fatalf("시뮬레이션 도메인이 주입되지 않았습니다: %s", joined)
+	}
+	if !strings.Contains(joined, "RMW_IMPLEMENTATION=rmw_cyclonedds_cpp") {
+		t.Fatalf("RMW 설정이 빠졌습니다: %s", joined)
+	}
+}
+
+func TestNormalizeSimBackend(t *testing.T) {
+	cases := map[string]string{
+		"":          "",
+		"kinematic": "kinematic",
+		" MUJOCO ":  "mujoco",
+	}
+	for input, want := range cases {
+		got, err := NormalizeSimBackend(input)
+		if err != nil {
+			t.Fatalf("%q 정규화 실패: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("%q -> %q 기대, 실제 %q", input, want, got)
+		}
+	}
+
+	if _, err := NormalizeSimBackend("isaac"); err == nil {
+		t.Fatal("지원하지 않는 백엔드는 오류여야 합니다")
+	}
+}

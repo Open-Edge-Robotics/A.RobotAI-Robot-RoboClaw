@@ -267,7 +267,6 @@ def _launch_setup(context, *args, **kwargs):
         if os.path.exists(config_limits):
             robot_limits_file = config_limits
     troubleshooting_guide_file = LaunchConfiguration("troubleshooting_guide_file").perform(context)
-    resolved_butler_script_dir = LaunchConfiguration("butler_script_dir").perform(context)
     agent_workspace_dir = LaunchConfiguration("agent_workspace_dir").perform(context)
     ollama_options_json = LaunchConfiguration("ollama_options_json").perform(context)
     enable_rag = LaunchConfiguration("enable_rag").perform(context)
@@ -303,17 +302,12 @@ def _launch_setup(context, *args, **kwargs):
     cleanup_demo_enabled = LaunchConfiguration("cloid_cleanup_demo_enabled").perform(
         context
     ).strip().lower() in ("1", "true", "yes", "on")
-    cloid_expression_enabled = (
-        LaunchConfiguration("cloid_expression_enabled").perform(context).strip().lower()
-        in ("1", "true", "yes", "on")
-    )
-    cloid_navigation_pose_enabled = (
-        LaunchConfiguration("cloid_navigation_pose_enabled")
-        .perform(context)
-        .strip()
-        .lower()
-        in ("1", "true", "yes", "on")
-    )
+    cloid_expression_enabled = LaunchConfiguration("cloid_expression_enabled").perform(
+        context
+    ).strip().lower() in ("1", "true", "yes", "on")
+    cloid_navigation_pose_enabled = LaunchConfiguration("cloid_navigation_pose_enabled").perform(
+        context
+    ).strip().lower() in ("1", "true", "yes", "on")
     cleanup_demo_agent_id = "".join(
         character
         for character in LaunchConfiguration("agent_id").perform(context).casefold()
@@ -382,6 +376,11 @@ def _launch_setup(context, *args, **kwargs):
         {
             "use_sim_time": LaunchConfiguration("use_sim_time"),
             "agent_id": ParameterValue(LaunchConfiguration("agent_id"), value_type=str),
+            # 채널→에이전트 PeerMessage 출처 검증 토큰. 토큰을 늘리지 않도록
+            # gRPC peer 토큰과 같은 launch 인자를 그대로 전달한다.
+            "peer_message_token": ParameterValue(
+                LaunchConfiguration("grpc_peer_token"), value_type=str
+            ),
             "llm_provider": llm_provider,
             "llm_model": llm_model,
             "compact_skill_prompt": LaunchConfiguration("compact_skill_prompt"),
@@ -400,47 +399,79 @@ def _launch_setup(context, *args, **kwargs):
     agent_parameters[-1].update(
         _optional_overrides(
             {
-                'llm_embedding_model': (llm_embedding_model, llm_embedding_model),
-                'llm_embedding_provider': (llm_embedding_provider, llm_embedding_provider),
-                'llm_embedding_base_url': (llm_embedding_base_url, llm_embedding_base_url),
-                'llm_embedding_api_key': (llm_embedding_api_key, llm_embedding_api_key),
-                'llm_base_url': (llm_base_url, llm_base_url),
-                'robot_soul_file': (robot_soul_file, robot_soul_file),
-                'system_prompt_file': (system_prompt_file, system_prompt_file),
-                'skills_guide_file': (skills_guide_file, skills_guide_file),
-                'robot_limits_file': (robot_limits_file, robot_limits_file),
-                'troubleshooting_guide_file': (troubleshooting_guide_file, troubleshooting_guide_file),
-                'butler_script_dir': (resolved_butler_script_dir, resolved_butler_script_dir),
-                'agent_workspace_dir': (agent_workspace_dir, agent_workspace_dir),
-                'ollama_options_json': (ollama_options_json, ollama_options_json),
-                'enable_rag': (enable_rag, enable_rag.lower() in ('1', 'true', 'yes', 'on')),
-                'rag_vector_backend': (rag_vector_backend, rag_vector_backend),
-                'rag_top_k': (rag_top_k, _safe_int(rag_top_k)),
-                'rag_score_threshold': (rag_score_threshold, _safe_float(rag_score_threshold)),
-                'enable_skill_learning': (enable_skill_learning, enable_skill_learning.lower() in ('1', 'true', 'yes', 'on')),
-                'skill_learning_success_sample_rate': (skill_learning_success_sample_rate, _safe_float(skill_learning_success_sample_rate)),
-                'skill_learning_reflect_interval_sec': (skill_learning_reflect_interval_sec, _safe_float(skill_learning_reflect_interval_sec)),
-                'qdrant_url': (qdrant_url, qdrant_url),
-                'qdrant_api_key': (qdrant_api_key, qdrant_api_key),
-                'qdrant_collection': (qdrant_collection, qdrant_collection),
-                'qdrant_timeout_sec': (qdrant_timeout_sec, _safe_float(qdrant_timeout_sec)),
-                'rag_local_mirror': (rag_local_mirror, rag_local_mirror.lower() in ('1', 'true', 'yes', 'on')),
-                'memory_path': (memory_path, memory_path),
-                'task_queue_max_size': (task_queue_max_size, _safe_int(task_queue_max_size)),
-                'llm_fail_fast': (llm_fail_fast, llm_fail_fast.lower() in ('1', 'true', 'yes', 'on')),
-                'llm_tool_calling': (llm_tool_calling, llm_tool_calling.lower() in ('1', 'true', 'yes', 'on')),
-                'strict_config': (strict_config, strict_config.lower() in ('1', 'true', 'yes', 'on')),
-                'enable_task_decomposition': (enable_task_decomposition, enable_task_decomposition.lower() in ('1', 'true', 'yes', 'on')),
-                'task_decomposition_max_steps': (task_decomposition_max_steps, _safe_int(task_decomposition_max_steps)),
-                'task_step_max_retries': (task_step_max_retries, _safe_int(task_step_max_retries)),
-                'task_decomposition_wait_margin_cap_sec': (task_decomposition_wait_margin_cap_sec, _safe_float(task_decomposition_wait_margin_cap_sec)),
-                'camera_topic': (camera_topic, camera_topic),
-                'depth_topic': (depth_topic, depth_topic),
-                'camera_info_topic': (camera_info_topic, camera_info_topic),
-                'gripper_camera_topic': (gripper_camera_topic, gripper_camera_topic),
-                'gripper_depth_topic': (gripper_depth_topic, gripper_depth_topic),
-                'gripper_camera_info_topic': (gripper_camera_info_topic, gripper_camera_info_topic),
-                'gripper_pointcloud_topic': (gripper_pointcloud_topic, gripper_pointcloud_topic),
+                "llm_embedding_model": (llm_embedding_model, llm_embedding_model),
+                "llm_embedding_provider": (llm_embedding_provider, llm_embedding_provider),
+                "llm_embedding_base_url": (llm_embedding_base_url, llm_embedding_base_url),
+                "llm_embedding_api_key": (llm_embedding_api_key, llm_embedding_api_key),
+                "llm_base_url": (llm_base_url, llm_base_url),
+                "robot_soul_file": (robot_soul_file, robot_soul_file),
+                "system_prompt_file": (system_prompt_file, system_prompt_file),
+                "skills_guide_file": (skills_guide_file, skills_guide_file),
+                "robot_limits_file": (robot_limits_file, robot_limits_file),
+                "troubleshooting_guide_file": (
+                    troubleshooting_guide_file,
+                    troubleshooting_guide_file,
+                ),
+                "agent_workspace_dir": (agent_workspace_dir, agent_workspace_dir),
+                "ollama_options_json": (ollama_options_json, ollama_options_json),
+                "enable_rag": (enable_rag, enable_rag.lower() in ("1", "true", "yes", "on")),
+                "rag_vector_backend": (rag_vector_backend, rag_vector_backend),
+                "rag_top_k": (rag_top_k, _safe_int(rag_top_k)),
+                "rag_score_threshold": (rag_score_threshold, _safe_float(rag_score_threshold)),
+                "enable_skill_learning": (
+                    enable_skill_learning,
+                    enable_skill_learning.lower() in ("1", "true", "yes", "on"),
+                ),
+                "skill_learning_success_sample_rate": (
+                    skill_learning_success_sample_rate,
+                    _safe_float(skill_learning_success_sample_rate),
+                ),
+                "skill_learning_reflect_interval_sec": (
+                    skill_learning_reflect_interval_sec,
+                    _safe_float(skill_learning_reflect_interval_sec),
+                ),
+                "qdrant_url": (qdrant_url, qdrant_url),
+                "qdrant_api_key": (qdrant_api_key, qdrant_api_key),
+                "qdrant_collection": (qdrant_collection, qdrant_collection),
+                "qdrant_timeout_sec": (qdrant_timeout_sec, _safe_float(qdrant_timeout_sec)),
+                "rag_local_mirror": (
+                    rag_local_mirror,
+                    rag_local_mirror.lower() in ("1", "true", "yes", "on"),
+                ),
+                "memory_path": (memory_path, memory_path),
+                "task_queue_max_size": (task_queue_max_size, _safe_int(task_queue_max_size)),
+                "llm_fail_fast": (
+                    llm_fail_fast,
+                    llm_fail_fast.lower() in ("1", "true", "yes", "on"),
+                ),
+                "llm_tool_calling": (
+                    llm_tool_calling,
+                    llm_tool_calling.lower() in ("1", "true", "yes", "on"),
+                ),
+                "strict_config": (
+                    strict_config,
+                    strict_config.lower() in ("1", "true", "yes", "on"),
+                ),
+                "enable_task_decomposition": (
+                    enable_task_decomposition,
+                    enable_task_decomposition.lower() in ("1", "true", "yes", "on"),
+                ),
+                "task_decomposition_max_steps": (
+                    task_decomposition_max_steps,
+                    _safe_int(task_decomposition_max_steps),
+                ),
+                "task_step_max_retries": (task_step_max_retries, _safe_int(task_step_max_retries)),
+                "task_decomposition_wait_margin_cap_sec": (
+                    task_decomposition_wait_margin_cap_sec,
+                    _safe_float(task_decomposition_wait_margin_cap_sec),
+                ),
+                "camera_topic": (camera_topic, camera_topic),
+                "depth_topic": (depth_topic, depth_topic),
+                "camera_info_topic": (camera_info_topic, camera_info_topic),
+                "gripper_camera_topic": (gripper_camera_topic, gripper_camera_topic),
+                "gripper_depth_topic": (gripper_depth_topic, gripper_depth_topic),
+                "gripper_camera_info_topic": (gripper_camera_info_topic, gripper_camera_info_topic),
+                "gripper_pointcloud_topic": (gripper_pointcloud_topic, gripper_pointcloud_topic),
             }
         )
     )
@@ -500,9 +531,7 @@ def _launch_setup(context, *args, **kwargs):
         "robo_claw_agent.skills.autonomous_skill",
         "robo_claw_agent.skills.tidy_home_skill",
     ]
-    if robot_config == "butler":
-        skill_modules.append("robo_claw_agent.skills.butler_skill")
-    elif robot_config == "cloid":
+    if robot_config == "cloid":
         skill_modules.append("robo_claw_agent.skills.cloid_motion_skill")
         # CLOiD 포장용 최소 부피(boxing) 자세는 개체 상태와 무관하게 사용하는 CLOi 전용
         # 스킬이므로 cloid 프로필이면 항상 등록한다.
@@ -625,6 +654,9 @@ def _launch_setup(context, *args, **kwargs):
         name="robo_claw_dashboard_node",
         output="screen",
         parameters=[
+            # 로봇 프로필(cloid_config.yaml 등)의 robo_claw_dashboard_node 섹션을 반영한다.
+            # 예: CLOiD 는 lio_status_topic/switch_mode_service/지도 목록을 여기서 지정한다.
+            *([robot_yaml] if os.path.exists(robot_yaml) else []),
             {
                 "use_sim_time": LaunchConfiguration("use_sim_time"),
                 "dashboard_host": LaunchConfiguration("dashboard_host"),
@@ -659,7 +691,7 @@ def _launch_setup(context, *args, **kwargs):
                 "robot_soul_file": robot_soul_file,
                 "robot_limits_file": robot_limits_file,
                 "agent_workspace_dir": agent_workspace_dir,
-            }
+            },
         ],
         condition=IfCondition(LaunchConfiguration("use_dashboard")),
     )
@@ -759,7 +791,7 @@ def _launch_setup(context, *args, **kwargs):
     )
 
     # 실제 깊이 카메라 pointcloud를 Nav2 costmap이 참조하는 고정 토픽(/depth_camera/points)으로
-    # 릴레이한다. 로봇마다 실제 카메라 드라이버 토픽 이름이 다르므로(예: stretch3/former/butler가
+    # 릴레이한다. 로봇마다 실제 카메라 드라이버 토픽 이름이 다르므로(예: stretch3/former가
     # 각기 다른 네임스페이스 사용), 정적인 nav2_params.yaml이 로봇별 토픽 이름 차이에 영향받지
     # 않도록 이 relay로 흡수한다.
     depth_relay_node = Node(

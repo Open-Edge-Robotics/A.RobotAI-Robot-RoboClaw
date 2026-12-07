@@ -108,10 +108,14 @@ type RoboClawConfig struct {
 	LangsmithEndpoint    string `json:"langsmith_endpoint"`                     // LANGSMITH_ENDPOINT (자체 호스팅/프록시 엔드포인트, 선택)
 	LangsmithWorkspaceId string `json:"langsmith_workspace_id"`                 // LANGSMITH_WORKSPACE_ID (workspace ID, 선택)
 
+	// ── Langfuse 트레이싱 / 모니터링 설정 ──
+	LangfuseTracing   bool   `gorm:"default:false" json:"langfuse_tracing"` // LANGFUSE_TRACING (트레이싱 활성화)
+	LangfusePublicKey string `json:"langfuse_public_key"`                   // LANGFUSE_PUBLIC_KEY (프로젝트 public key)
+	LangfuseSecretKey string `json:"langfuse_secret_key"`                   // LANGFUSE_SECRET_KEY (프로젝트 secret key)
+	LangfuseHost      string `json:"langfuse_host"`                         // LANGFUSE_HOST (자체 호스팅 서버 주소, 미설정 시 Cloud)
+
 	RagLocalMirror                    bool    `json:"rag_local_mirror"`
 	MemoryDir                         string  `json:"memory_dir"`
-	ButlerScriptsDir                  string  `json:"butler_scripts_dir"`
-	ButlerSourceDir                   string  `json:"butler_source_dir"`
 	CameraTopic                       string  `json:"camera_topic"`
 	UseVision                         bool    `json:"use_vision"`
 	VisionModelPath                   string  `json:"vision_model_path"`
@@ -154,11 +158,16 @@ type LaunchFlags struct {
 	World      string
 	RobotModel string
 	MapFile    string
-	ImageName  string // (Docker) 사용할 이미지명. 비면 기본값(robo-claw).
-	ImageTag   string // (Docker) 사용할 이미지 태그. 비면 "latest".
-	Pull       bool   // (Docker) 실행 직전 docker pull 수행 여부.
-	ForceGrpc  bool   // gRPC 서버 노드(use_grpc) 강제 활성화. robo_claw_cli test 연동에 필요.
-	MockRobot  bool   // 로봇 노드를 끄고 로봇 스킬을 표시된 가짜 성공으로 반환합니다.
+	// SimEngine 시뮬레이션 엔진 선택: auto(기본, Gazebo Harmonic) | stub | gz.
+	// Humble(Gazebo Classic) 엔진은 제거되었습니다.
+	SimEngine string
+	// ScenarioFile stub 엔진이 사용할 시나리오 YAML 경로.
+	ScenarioFile string
+	ImageName    string // (Docker) 사용할 이미지명. 비면 기본값(robo-claw).
+	ImageTag     string // (Docker) 사용할 이미지 태그. 비면 "latest".
+	Pull         bool   // (Docker) 실행 직전 docker pull 수행 여부.
+	ForceGrpc    bool   // gRPC 서버 노드(use_grpc) 강제 활성화. robo_claw_cli test 연동에 필요.
+	MockRobot    bool   // 로봇 노드를 끄고 로봇 스킬을 표시된 가짜 성공으로 반환합니다.
 }
 
 // ConfigSourceRemote 설정을 원격 서버에서 방금 동기화했음을 나타냅니다.

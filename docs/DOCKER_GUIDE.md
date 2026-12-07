@@ -9,6 +9,20 @@ Docker 환경에서 RoboClaw를 구동하고 이미지를 빌드하는 두 가�
 
 ---
 
+## 이미지에 포함되지 않는 개발 도구
+
+런타임 이미지는 실행에 필요한 것만 담습니다. 아래 도구는 이미지에 없으므로 검증
+게이트는 호스트(또는 CI 러너)에서 실행합니다.
+
+| 도구 | 이미지 | 영향 |
+| --- | --- | --- |
+| `node` | 없음 | 일반 pytest는 대시보드 JS 테스트를 skip 할 수 있습니다. `task verify`는 `RC_REQUIRE_JS_TESTS=1`로 실행하므로 호스트에 Node.js가 필요합니다 |
+| `task`(go-task), `uv`, `ruff` | 없음 | 컨테이너 안에서 `task verify`/`task lint` 를 실행할 수 없습니다 |
+| `pytest`, `pytest-asyncio` | 있음 | 컨테이너 안에서 Python 테스트 실행 가능 |
+
+컨테이너 안에서 pytest 를 돌릴 때 JS 테스트를 조용히 건너뛰지 않게 하려면 `node` 를
+설치하고 `RC_REQUIRE_JS_TESTS=1` 을 설정합니다. 값이 없으면 해당 테스트는 skip 됩니다.
+
 ## 1. 개요
 
 `run_robo_claw_docker.sh`는 로컬 호스트 환경의 복잡한 ROS 2 설정이나 린트, 라이브러리 의존성 충돌 없이 Docker 컨테이너 상에서 RoboClaw 핵심 에이전트와 채널 노드를 즉시 실행하는 유틸리티 스크립트입니다. 스크립트는 다음 환경을 자동으로 구성합니다.
@@ -16,7 +30,7 @@ Docker 환경에서 RoboClaw를 구동하고 이미지를 빌드하는 두 가�
 - **X11 GUI 포워딩**: 시뮬레이션 뷰어(RViz 등)를 호스트 화면에 투사할 수 있도록 디스플레이 소켓 마운트와 접속 권한 부여를 처리합니다.
 - **장치 접근 권한**: `--privileged` 모드와 `/dev` 볼륨 매핑으로 카메라, 라이다 등 물리 하드웨어 접근을 지원합니다.
 - **환경 변수 자동 연동**: 호스트 작업공간 루트의 `.env` 파일을 파싱해 컨테이너 환경과 ROS launch 인자로 자동 전달합니다.
-- **볼륨 공유**: 모델 데이터, 로봇 개성 파일(`ROBOT.md`), Butler 로봇 스크립트, 커스텀 설정 폴더를 동적으로 마운트해 컨테이너 재빌드 없이 변경 사항을 즉시 반영합니다.
+- **볼륨 공유**: 모델 데이터, 로봇 개성 파일(`ROBOT.md`), 에이전트 작업 공간, 커스텀 설정 폴더를 동적으로 마운트해 컨테이너 재빌드 없이 변경 사항을 즉시 반영합니다.
 
 ---
 
@@ -24,18 +38,17 @@ Docker 환경에서 RoboClaw를 구동하고 이미지를 빌드하는 두 가�
 
 | 옵션명                            | 값 타입   | 설명                                                                                                     | 기본값                                    |
 | :-------------------------------- | :-------- | :------------------------------------------------------------------------------------------------------- | :---------------------------------------- |
-| `--robot-config`                  | `string`  | 로봇 설정 프로필을 지정합니다. (`stretch3` \| `former` \| `butler` \| `cloid` \| `sim`)                | `.env`의 `RC_ROBOT_CONFIG`; 미설정 시 launch 기본 `stretch3` |
+| `--robot-config`                  | `string`  | 로봇 설정 프로필을 지정합니다. (`stretch3` \| `former` \| `cloid` \| `sim`)                | `.env`의 `RC_ROBOT_CONFIG`; 미설정 시 launch 기본 `sim` |
 | `--camera-topic`                  | `string`  | 카메라 이미지 토픽을 수동으로 재정의(override)합니다.                                                    | 로봇 프로필 기본값                        |
 | `--soul` / `--soul-file`          | `path`    | 로봇 에이전트의 개성·핵심 지침이 담긴 마크다운 파일 경로를 지정합니다.                                   | `.env` 설정 또는 기본 파일                |
 | `--skills-guide` / `--guide-file` | `path`    | 로봇 에이전트의 스킬 동작 가이드 마크다운 파일 경로를 지정합니다.                                        | `.env` 설정 또는 기본 파일                |
 | `--robot-limits`                  | `path`    | 로봇의 물리 구동 제약 규격(`ROBOT_LIMITS.json`) 호스트 파일 경로를 지정합니다.                           | `.env` 설정 또는 기본 파일                |
 | `--troubleshooting`               | `path`    | 로봇 예외 상황 조치 가이드(`TROUBLESHOOTING.md`) 호스트 파일 경로를 지정합니다.                          | `.env` 설정 또는 기본 파일                |
-| `--butler-scripts`                | `path`    | Butler 로봇 쉘 스크립트 폴더의 호스트 경로를 지정합니다.                                                 | `.env` 설정 또는 기본 경로                |
 | `--agent-workspace`               | `path`    | 에이전트 전용 작업 공간 폴더의 호스트 경로를 지정합니다. (컨테이너 내 `/ros2_ws/agent_workspace`로 연동) | `.env` 설정 또는 `$(pwd)/agent_workspace` |
 | `--config-dir`                    | `path`    | `robo_claw_bringup` 설정 폴더의 호스트 경로를 지정합니다.                                                | `src/robo_claw_bringup/config`            |
 | `--grpc` / `--use-grpc`           | 없음      | gRPC 제어 노드(`robo_claw_grpc_node`)를 함께 실행합니다.                                                 | `false`                                   |
 | `--vision` / `--use-vision`       | 없음      | ONNX 기반 객체 감지 비전 노드(`object_detector_node`)를 함께 실행합니다.                                 | `true` (`USE_VISION` 또는 `RC_USE_VISION`으로 변경) |
-| `--`                              | 복수 인자 | `--` 이후의 모든 명령은 도커 컨테이너 내부 셸에서 직접 위임 실행됩니다.                                  | ROS 2 기본 런치                           |
+| `--`                              | 복수 인자 | `--` 이후의 명령과 인자를 컨테이너에 직접 전달합니다. 일반 경로에서는 셸을 거치지 않습니다.              | ROS 2 기본 런치                           |
 
 ---
 
@@ -75,7 +88,6 @@ graph TD
 - `QDRANT_URL` ➡️ `qdrant_url`
 - `RC_QDRANT_COLLECTION` ➡️ `qdrant_collection`
 - `RC_QDRANT_TIMEOUT_SEC` ➡️ `qdrant_timeout_sec`
-- `RC_BUTLER_SCRIPTS_DIR` ➡️ 호스트의 Butler 스크립트 경로 마운트
 - `RC_AGENT_WORKSPACE_DIR` ➡️ 에이전트 작업 공간 경로 마운트 (컨테이너 내 `/ros2_ws/agent_workspace` + `agent_workspace_dir` 파라미터)
 - `RC_SKILLS_GUIDE_FILE` ➡️ 스킬 가이드 파일 마운트 (컨테이너 내 `/ros2_ws/config/SKILLS.md`)
 - `RC_ROBOT_LIMITS_FILE` ➡️ 물리 제약 규격 파일 마운트 (컨테이너 내 `/ros2_ws/config/ROBOT_LIMITS.json`)
@@ -173,7 +185,8 @@ docker buildx build --platform=linux/amd64,linux/arm64 \
 
 - `--push`이므로 도커 레지스트리에 로그인(`docker login`)되어 있어야 합니다.
 - 로컬 테스트만 급하면 `task docker-build-local`로 AMD64 전용(`--load`, push 없음)을 먼저 돌리세요. 로컬 빌드는 `:latest`와 `<hash>`를 함께 태그하므로, 빌드 직후 별도 `--image-tag` 없이 `./rclaw launch <robot> <env> --docker`를 실행하면 방금 빌드한 로컬 이미지를 사용합니다. 이미지를 특정하려면 `--image-tag <hash>`로 고정하세요.
-- arm64는 QEMU 에뮬레이션이라 colcon/cmake 컴파일 + onnxruntime(aarch64) 다운로드까지 있어 AMD64보다 몇 배 오래 걸립니다. 정상이니 기다리세요.
+- arm64는 QEMU 에뮬레이션이라 colcon/cmake 컴파일까지 있어 AMD64보다 몇 배 오래 걸립니다. 정상이니 기다리세요. ONNX Runtime C++ SDK는 `vendor/onnxruntime-linux-<arch>-1.19.2.tgz` 사본을 사용하므로 내려받기 시간은 들지 않습니다.
+- ONNX Runtime C++ SDK는 업스트림 릴리스 자산이 사라져도 빌드가 막히지 않도록 `vendor/`에 x64·aarch64 사본을 함께 보관합니다. Dockerfile 4단계는 사본이 있으면 그것을 쓰고, 없을 때만 GitHub에서 받습니다(`Using vendored ONNX Runtime ...` 로그로 확인). 사본 복구 절차는 `docs/BUILD_TROUBLESHOOTING.md`를 참고합니다.
 
 ### 버전 배너 (실행 이미지 식별)
 
