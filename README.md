@@ -108,6 +108,7 @@ task unit-test
 # 6. 시뮬레이션 실행 (Nav2/AMCL 포함)
 ./rclaw sim --nav2
 
+
 # 7. 실행 프로세스 및 점유 포트 강제 정리
 ./rclaw kill
 ```
