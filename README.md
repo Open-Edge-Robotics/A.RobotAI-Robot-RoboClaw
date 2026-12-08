@@ -99,7 +99,10 @@ task build
 # 4. 빠른 단위 테스트 (TDD)
 task unit-test
 
-# 5. 시스템 실행 (로컬 .env 기반 실행)
+# 5. 스킬 위키 자동 갱신
+task update-wiki
+
+# 6. 시스템 실행 (로컬 .env 기반 실행)
 ./rclaw run
 
 # launch 인자 직접 전달 (예: camera_topic 오버라이드)
@@ -437,7 +440,7 @@ README는 핵심 개요만 담고 있습니다. 기능별 상세 설정과 레�
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [docs/TECHNICAL_DOCUMENT.md](docs/TECHNICAL_DOCUMENT.md) | 제출용 통합 기술문서 — 구조·실행·안전·인지·통신·운영·검증 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md)                                     | 운영 파라미터, 태스크 큐(순차 실행), MCP 서버 연동                        |
-| [docs/SKILLS.md](docs/SKILLS.md)                                             | 전체 스킬 레퍼런스                                                        |
+| [docs/SKILLS.md](docs/SKILLS.md)                                             | 전체 스킬 레퍼런스 (상세 위키: [docs/skills/README.md](docs/skills/README.md))                                                        |
 | [docs/SKILL_MANAGER_AND_TOOLS.md](docs/SKILL_MANAGER_AND_TOOLS.md)           | 아키텍처 Skill Manager(내장 스킬)·Tool(MCP 외부 도구) 구성                |
 | [docs/CONFIGURATION_GUIDE.md](docs/CONFIGURATION_GUIDE.md)                   | 설정 소유권, 실행 방식별 우선순위, AI Config Server profile               |
 | [docs/SIMULATION.md](docs/SIMULATION.md)                                     | Gazebo 없는 전용 시뮬레이터(시나리오·인터페이스·한계)                     |

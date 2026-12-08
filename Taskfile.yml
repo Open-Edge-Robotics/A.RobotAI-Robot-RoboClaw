@@ -73,6 +73,11 @@ tasks:
       - echo "Building {{.BINARY_NAME}} for host architecture..."
       - cd {{.CLI_DIR}} && go build -ldflags="{{.LDFLAGS}}" -o ../{{.BINARY_NAME}} .
 
+  update-wiki:
+    desc: 소스 코드와 SKILLS.md를 스캔하여 스킬 위키(docs/skills/) 자동 갱신
+    cmds:
+      - python3 scripts/update_skill_wiki.py
+
   build-all:
     desc: amd64 및 arm64 아키텍처 바이너리 일괄 빌드
     cmds:

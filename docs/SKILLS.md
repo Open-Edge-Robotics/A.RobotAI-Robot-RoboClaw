@@ -1,68 +1,8 @@
-# 스킬 레퍼런스
+# 스킬 마스터 레지스트리 (Skill Master Registry)
 
-현재 소스에 정의된 스킬 카탈로그입니다. 이는 모든 실행 환경에서 동시에 등록된다는 뜻은
-아닙니다. `Public` 스킬은 LLM 프롬프트에 노출될 수 있으며, `Internal` 스킬은 상위
-시퀀스가 사용하는 내부 서브루틴입니다. 런타임 등록은 백엔드·기능 플래그·Maestro 모드와
-로봇별 allowlist에 따라 달라집니다. `stretch` 표시는 Stretch3 조작 백엔드가 필요한
-스킬입니다.
+이 문서는 RoboClaw 에이전트 스킬의 **최종 신뢰 원천(Source of Truth)**으로, 스킬의 기본 정의와 분류를 관리하는 레지스트리 파일입니다.
 
-## 실행 결과와 안전 계약
-
-모든 스킬 결과는 기존 `success`/`message` 필드를 유지하면서 `status`를 함께
-반환합니다. 정상 완료는 `completed`, 백그라운드 시작 수락은 `started`, 그리고
-`failed`, `timeout`, `cancelled`, `partial` 상태를 구분합니다. timeout 또는 취소가
-발생하면 `cancel_requested`와 실제 중단 확인 여부인 `cancel_confirmed`가 결과 JSON에
-보존됩니다. 센서 기반 스킬은 용도별 freshness 상한과 frame 검증을 적용하며, stale
-또는 frame 불일치 데이터를 조작 목표로 승격하지 않습니다.
-
-스킬은 성공 후 사용자 답변을 만드는 방식(`answer_mode`)을 함께 선언합니다.
-조회·목록·분석처럼 결과 데이터를 보여줘야 하는 스킬은 `informational` 로 표시되어
-플래너가 결과를 LLM에 넘겨 최종 답변을 합성합니다. 물리 동작 스킬은 기본값인
-`action` 으로 남아 실행 결과 메시지를 그대로 보고합니다(추가 LLM 라운드가 두 번째
-물리 동작을 계획하는 위험을 피하기 위함입니다).
-
-`rclaw launch ... --mock-robot`에서는 로봇 의존 스킬을 실행하지 않고 가짜 성공을
-반환합니다. 정책·입력 스키마 검증은 유지하며 결과 JSON의 `mocked=true`,
-`executed=false`로 실제 실행과 구분합니다. 시간·로컬 파일·RAG 기능은 실제 실행하되,
-임의 스크립트·현재 위치 조회·외부 플러그인은 대체합니다. 자세한 실행 방법은
-[설정 가이드](CONFIGURATION_GUIDE.md#로봇-없이-grpc와-llm을-실행합니다)를 참고합니다.
-
-### 협동·정리 관측
-
-`autonomous_cooperate`는 송수신·판단·로컬 정책·실행 결과를 상관 ID와 함께 기록합니다.
-`tidy_home`의 단발 정리와 `cleanup_demo`의 시연도 같은 패널에 단계별로 표시합니다.
-예를 들어 `거실 정리해줘`의 이동·관찰·위임 대기·모션 요청 응답을 확인할 수 있습니다.
-시연의 `motion_requested`는 요청 수락이며 실제 정리나 모션 완료를 뜻하지 않습니다.
-대시보드의 협동 패널에서 메시지 방향과 작업 상태를 확인할 수 있습니다. 송신 큐 등록은
-상대 수신이나 성공을 의미하지 않으며, `stop_autonomous_cooperate`는 상대 작업 취소를
-보장하지 않습니다. 기존 실행 권한과 스킬 입력 스키마는 유지합니다. 자세한 보관 범위와
-배포 절차는 [협동 기록 안내](PEER_COLLABORATION.md#협동-이벤트와-상세-로그)를 참고합니다.
-
-### 지도 선택 이동 메시지
-
-대시보드의 지도 목표 선택은 `navigate_to`를 직접 호출하지 않고 좌표를 포함한
-메시지와 검증용 컨텍스트를 기존 플래너에 전달합니다. 지도 목표와 다른 좌표·프레임·
-장소명 또는 요청하지 않은 이동·조작은 실행 전에 거부합니다. 기존 주행 안전
-선행 절차와 Nav2 경로 검증은 유지하며, 메시지 접수를 도착으로 보고하지 않습니다.
-일반 `navigate_to` 입력 스키마는 그대로 유지합니다. 자세한 사용 방법은
-[대시보드 지도 이동 안내](DASHBOARD.md#지도-목표-선택과-이동-메시지)를 참고합니다.
-
-### 지도 입력과 이미지 전송
-
-`capture_map`, `get_map_visual`, `analyze_map`, `annotate_map`,
-`find_reachable_places`, `explore`의 `map_topic`은 선택 인자입니다. 생략하거나
-공백이면 로봇 파라미터를 사용하며, 설정이 없으면 `/map`을 사용합니다. CLOiD는
-`cloid` 프로필에서 `/lio/grid_map`을 자동 선택하므로 일반 지도 요청에 토픽을
-직접 지정할 필요가 없습니다.
-
-`capture_map`과 `get_map_visual`은 `map_metadata.map_topic`에 사용한 토픽을
-반환합니다. 이미지 생성에 성공해 `file_path`를 반환한 결과는 기존 채널 자동
-전송 경로를 사용합니다. 지도 수신·frame 검증·파일 저장에 실패하면 이미지를
-전송하지 않습니다. 수신 timeout 때 다른 토픽으로 자동 전환하지 않습니다.
-
-자율 행동과 양보 후보 계산도 로봇의 지도 토픽과 freshness 정책을 사용합니다.
-latched 지도 수용과 volatile 10초 freshness 상한은
-[지도 설정](CONFIGURATION_GUIDE.md#로봇별-지도-토픽)을 참고합니다.
+**주의**: 이 파일의 표 내용은 `scripts/update_skill_wiki.py` 스크립트를 통해 자동 추출되어 **[스킬 위키(docs/skills/README.md)](docs/skills/README.md)**를 생성하는 데 사용됩니다. 따라서 상세한 사용법이나 가이드는 위키에서 확인하시고, 이곳에서는 스킬의 추가/삭제 및 기본 속성(위험도, 백엔드 등)만 관리합니다.
 
 | 카테고리 | 스킬 | 공개 범위 | 위험도 | 백엔드 | 설명 |
 | --- | --- | --- | --- | --- | --- |
@@ -171,4 +111,7 @@ latched 지도 수용과 volatile 10초 freshness 상한은
 | File | `write_text_file` | Public | action | 공통 | 텍스트 파일 생성·쓰기 |
 | HRI | `send_message` | Public | action | 공통 | 텍스트·파일 메시지 전송 |
 
-읽기 전용 스킬은 [태스크 큐](OPERATIONS.md#태스크-큐-순차-실행)를 우회해 즉시 실행될 수 있습니다. 기본 차단 목록은 launch 인자 `http_allowed_skills_json`·`http_blocked_skills_json`으로 조정합니다. 표준 launch는 이를 HTTP 채널과 에이전트 공통 정책(`skill_allowed_json`·`skill_blocked_json`)에 함께 적용합니다. 상세 파라미터와 안전 조건은 시스템 프롬프트의 schema 요약, 각 기능 문서, 그리고 실제 `input_schema`를 기준으로 합니다.
+읽기 전용 스킬은 [태스크 큐](OPERATIONS.md#태스크-큐-순차-실행)를 우회해 즉시 실행될 수 있습니다.
+기본 차단 목록은 launch 인자 `http_allowed_skills_json`·`http_blocked_skills_json`으로 조정합니다.
+표준 launch는 이를 HTTP 채널과 에이전트 공통 정책(`skill_allowed_json`·`skill_blocked_json`)에 함께 적용합니다.
+상세 파라미터와 안전 조건은 시스템 프롬프트의 schema 요약, 각 기능 문서, 그리고 실제 `input_schema`를 기준으로 합니다.
